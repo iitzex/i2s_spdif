@@ -1,0 +1,227 @@
+# I2S → S/PDIF（Colorlight i5）
+
+標準 I2S（MSB delayed 1 bit、64fs）轉 IEC 60958 consumer / S/PDIF
+biphase-mark 單線輸出。包含可參數化 IP、self-checking testbench，以及
+Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
+
+## 檔案
+
+| 檔案 | 用途 |
+| --- | --- |
+| `i2s_to_spdif.v` | 轉換 IP，`AUDIO_WIDTH = 16 / 24`、`I2S_DELAY = 0 / 1`（板級用 16 + delay 1） |
+| `tb.v` | self-checking testbench：獨立 BMC 解碼器，不復用 DUT 編碼邏輯 |
+| `top_i2s_spdif.v` | 板級頂層：外部 I2S 直接導通 + S/PDIF 輸出 |
+| `pins_i5.lpf` | i5 腳位約束（輸入下拉、輸出 LVCMOS33） |
+| `jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port |
+| `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（只解 K18，debug/reference 用） |
+| `rx_probe_tb.v` | `spdif_rx_probe` 的仿真 testbench（200/200 sample） |
+| `Makefile` | 仿真、IP synth、板級 build / flash / sram |
+| `sine_tb.v` | 早期正弦測試（Makefile 未使用，保留供參考） |
+
+> 檔案更名：`top_i2s_test.v` → `top_i2s_spdif.v`、
+> `pins_i2s_test.lpf` → `pins_i5.lpf`。舊的 `test-*` Makefile targets 保留為別名。
+
+## IP 介面與時序假設
+
+| 訊號 | 定義 |
+| --- | --- |
+| `clk` | 128 × Fs，模組主時脈 |
+| `bclk` | 64 × Fs = `clk/2`，與 `clk` 同步，在 `clk` 上升沿翻轉 |
+| `lrck` | 0 = 左聲道，1 = 右聲道；在 `bclk` 下降沿變化 |
+| `i2s_data` | `bclk` 下降沿變化、上升沿取樣；`I2S_DELAY=0` 時 LRCK 後第一個 bit 即 MSB，`I2S_DELAY=1` 時 MSB 延後一個 BCLK |
+| `reset_n` | 同步、低態重置 |
+| `spdif_out` | BMC 編碼後的 S/PDIF 輸出 |
+
+輸出延遲：取樣在 current channel slot 完成，於下一個 LRCK edge 送出，
+latency = 半個 audio frame（一個 channel slot）。
+
+### S/PDIF 編碼（已證實）
+
+- Subframe 32 bit：slot 0–3 preamble、4–7 AUX、8–27 audio（20 bit）、
+  28 V、29 U、30 C、31 even parity。
+- 16-bit audio 放在 slot 12–27，slot 8–11 與 AUX（slot 4–7）補 0；
+  24-bit audio 放在 slot 4–27（AUX 承載低 4 bit）。
+- Biphase-mark：每 bit 兩個 half-cell；第一 half-cell 與前一相反；
+  bit=0 第二 half-cell 不變，bit=1 再跳變。
+- Preamble（前級狀態=0）：Z `11101000`、X `11100010`、Y `11100100`；
+  前級狀態=1 時取互補。
+- Channel status 與 DSPi 一致：byte0 = `0x04`（consumer / PCM / copy
+  permitted）、byte4 = `0x0B`（word length 24-bit）；192-frame block 中
+  只有 frame index 2 / 32 / 33 / 35 的 C bit 為 1，V/U 固定為 0。
+  Parity 是對 slot 4–30（含 C bit）算偶同位。
+
+此配置是 DAC 能正常出聲的關鍵：早期 V/U/C 全為 0（channel status 全 0）
+時，BMC / preamble / audio 都正確、FPGA 端獨立解碼也 lock=1，但 DAC 沒聲音。
+
+來源：
+- IEC 60958-1:2021 preamble table（**已證實**）：
+  https://cdn.standards.iteh.ai/samples/101994/f39cdfb50ebe4cb69ad91e0384bb90c0/IEC-60958-1-2021.pdf
+- ST AN5073（**已證實**）：
+  https://www.st.com/resource/en/application_note/an5073-receiving-spdif-audio-stream-with-the-stm32f4f7h7-series-stmicroelectronics.pdf
+- DSPi `pico-extras/.../audio_spdif_multi/audio_spdif.c`、
+  `audio_spdif_bmc.pio`、`sample_encoding.h`（**已證實**）：BMC half-cell
+  順序、preamble 低準位 run count、sample 位元配置與 channel status 的參考。
+- DSPi `firmware/DSPi/i2s_input.pio`（**已證實**）：標準 I2S 在 LRCK edge
+  後延遲一個 BCLK 才是 MSB，因此板級用 `I2S_DELAY=1`。
+
+IP 的時序/延遲假設已用仿真覆蓋（`I2S_DELAY=0/1` × 16/24-bit）；板上外接
+I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
+
+## 板級設計
+
+外部 I2S 四條訊號同時直接導出，並餵給 IP 產生 S/PDIF：
+
+| 訊號 | 外部輸入 | 直接輸出 | 實際頻率 |
+| --- | --- | --- | --- |
+| mclk | `e2` | `n18` | 22.4 MHz = 512 × Fs |
+| bclk | `b1` | `k20` | 2.9 MHz = 64 × Fs |
+| fsclk / LRCK | `d2` | `g20` | 44.1 kHz = Fs |
+| data | `a3` | `l20` | 24-bit MSB first |
+| S/PDIF out | — | `d20` | BMC encoded，`DRIVE=8 SLEWRATE=FAST` |
+| SPDIF ref | `k18` | — | 外部參考輸入，只解碼觀察，不與 `d20` 比對 |
+
+`AUDIO_WIDTH = 16` + `I2S_DELAY = 1`：標準 I2S 在 LRCK edge 後延遲一個 BCLK
+才出現 MSB，取該 channel slot 的前 16 個資料 bit；S/PDIF slot 8–11 與 AUX 補 0。
+`CORE_CLK_DIV = 4`：core clk = MCLK/4 ≈ 5.6 MHz = 128 × Fs，符合 IP 需求。
+若 MCLK 不是 512 × Fs，修改 `top_i2s_spdif.v` 的 `CORE_CLK_DIV`（1 / 2 / 4）。
+
+> 曾有 `b1` / `d2` 對調的錯誤，導致 `lr_edge` 每週期成立、`d20` 變成
+> 0x5555/0xAAAA 交替波形；現已修正。
+
+## 建置與燒錄
+
+```sh
+cd i2s_spdif
+make sim          # IP 仿真，16/24-bit × I2S_DELAY=0/1
+make synth        # IP synthesizability check
+make build        # 產生 top_i2s_spdif.bit
+make flash        # 寫入 SPI flash 並讀回驗證
+make sram         # 只載入 SRAM（重開機即消失）
+make clean        # 清除產生檔
+```
+
+燒錄使用 `openFPGALoader -c dirtyJtag --freq=6000000`；板載 flash 為
+GigaDevice GD25Q16C（16 Mb）。
+
+## JTAG debug
+
+`jtag_debug.v` 使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO。
+本板上 ER2 只能可靠選到 ch0 / ch4，因此把最重要的 K18 解碼結果放在
+**ch0（ER1 預設讀取）**，不需選 channel：
+
+```sh
+python3 -c "
+import sys, time
+sys.path.insert(0, '/Users/qn/Code/ecp5/looptest')
+from dirtyjtag import Ecp5Jtag
+e = Ecp5Jtag(khz=6000)
+print('idcode', hex(e.idcode()))
+for _ in range(12):
+    v = e.read_er1(bits=32)
+    print('K=%06X lock=%d pre=%d' % (v & 0xFFFFFF, (v >> 31) & 1, (v >> 29) & 3))
+    time.sleep(0.05)
+"
+```
+
+ch0 = `{k_lock, k_pre[1:0], 5'b0, k_sample[23:0]}`：K18 經
+`spdif_rx_probe` 解出的 24-bit audio。subframe 間隔約 255/256 個 `e2`
+cycles（44.1 kHz）；K18 只作為外部訊號/時序 reference，不要求與 `d20`
+的 audio 逐位元相等。
+
+其他 channel：
+
+| channel | 內容 |
+| --- | --- |
+| ch0 | K18 decoded sample / lock / preamble（ER1 預設） |
+| ch2 | 輸入 `{28'd0, e2, b1, d2, a3}` |
+| ch3 | 輸出 `{28'd0, n18, g20, k20, l20}` |
+| ch4 | `{k_jumps[15:0], k_delta_max[15:0]}`：K18 連續取樣不連續計數/最大差值 |
+| ch5 | `{k_total[15:0], k_gap[15:0]}`：K18 decoded 計數與 subframe 間隔 |
+| ch6/ch7 | `0x5A5A5A5A` / `0xA5A5A5A5` 簽名 |
+
+ER2 切到其他 channel 會退回 ch0 或 ch4；讀 ch4 可用
+`e.write_er2(0x84)`，回到 ch0 用 `e.write_er2(0x80)`。
+
+## Replay TB + VCD（I2S debug 建議入口）
+
+`replay_tb.v` 把 I2S audio frame 從文字檔回放進 `i2s_to_spdif.v`，用與
+`tb.v` 相同的獨立 BMC decoder 比對 audio，並把刺激訊號與整個 DUT hierarchy
+dump 到 `replay.vcd`。不用改 RTL、不用重新 build bitstream，適合在 sim 裡
+看事件前後任意 internal signal。
+
+向量格式：每行一個 audio frame，兩個 24-bit hex（左 / 右），不加 `0x`、不加註解：
+
+```
+00001234 00005678
+00002345 00006789
+```
+
+```sh
+make -B replay    # 沒給向量時用內建 pattern，16-bit / I2S_DELAY=1
+make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +frames=200 +trigger=frame +trigger_frame=42 +post=4'
+make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
+```
+
+24-bit / left-justified 可覆寫編譯 defines：
+
+```sh
+make -B replay REPLAY_DEF='-DAUDIO_WIDTH=24 -DI2S_DELAY=0 -DNUM_FRAMES=200'
+```
+
+常用 plusargs：
+
+| plusarg | 意義 |
+| --- | --- |
+| `+vectors=<file>` | 向量檔；沒給则用內建 pattern |
+| `+frames=N` | frame 數（default 200） |
+| `+trigger=error\|frame\|none` | 觸發來源（default `error`） |
+| `+trigger_frame=N` | `trigger=frame` 的 frame index |
+| `+post=N` | 觸發後再跑幾個 frame（default 4） |
+| `+inject_frame=N` | 故意翻一個 expected LSB，用來驗證錯誤觸發流程 |
+
+輸出：
+
+- `replay.vcd`：stimulus + 完整 DUT hierarchy，可用 GTKWave 直接看。
+- `replay_trigger.txt`：`trigger=<source> time=<ps> frame=<n>`；`time` 單位是
+  1 ps（與 VCD timescale 相同），可直接拿去定位波形。
+
+## 驗證證據（實際執行）
+
+```
+make -B sim   -> RESULT: PASS x4 (16/24-bit × delay=0/1)
+                  ALL SIMS PASS (16/24-bit, delay=0 and delay=1)
+make synth    -> Found and reported 0 problems
+make build    -> nextpnr: Program finished normally
+make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
+make -B replay -> RESULT: PASS - frames=200 subframes=400 (內建 pattern)
+replay +vectors=audio10.hex +trigger=frame +trigger_frame=4 +post=2
+              -> TRIGGER t=104655000 frame=4；RESULT: PASS；replay_trigger.txt 寫入
+replay +trigger=error +inject_frame=3 +post=2
+              -> ERROR frame 3 ch 0；TRIGGER reason=error；RESULT: FAIL（預期）
+JTAG ER1      -> K18 lock=1，subframe gap 255/256 e2 cycles
+JTAG d20      -> BMC decode lock=1、parity 正確、間隔 255 e2 cycles；
+                  I2S_DELAY=1 後 audio 正常
+DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使用者確認）
+仿真          -> RESULT: PASS valids=200 lock=1 (spdif_rx_probe)
+```
+
+除錯過程中最後兩個根因：
+
+1. `I2S_DELAY=1`：DSPi `i2s_input.pio` 證實標準 I2S 在 LRCK edge 後一個
+   BCLK 才是 MSB；`I2S_DELAY=0` 會讓取樣錯位。
+2. Channel status：V/U/C 全 0 時 BMC 波形本身可被独立解碼器 lock，但 DAC
+   沒聲音；改成 DSPi 的 `byte0=0x04 / byte4=0x0B` 後正常。
+
+## 已知限制
+
+- 只驗證 16/24-bit、44.1 kHz；其他取樣率只要維持 `clk=128Fs`、
+  `bclk=clk/2` 即可得到相同時序，但未逐一量測。
+- `k18` 是外部 S/PDIF 參考來源，音訊內容與 `d20` 不同，不做逐位元比對；
+  只觀察 BMC lock 與取樣振幅是否同量級。
+- ER2 channel 選擇偶爾失效；若讀值异常可重試或重新連接 JTAG。
+
+## 還原方式
+
+此目錄是獨立新增，未修改 `looptest/` 或 `breathled/`。
+板上的 flash 可隨時用 `make flash` 重建；若要回復到更名前的狀態，
+把 `top_i2s_spdif.v` / `pins_i5.lpf` 改回舊名，並執行 `make test-flash`（別名）。

@@ -1,0 +1,122 @@
+// Reusable ECP5 JTAG debug port
+// ---------------------------------------------------------------------------
+// Uses the FPGA's hard JTAGG primitive (dedicated JTAG pins, no LPF needed):
+//
+//   ER1 (IR = 0x32) : read 32 bits, LSB first, from the selected channel
+//   ER2 (IR = 0x38) : write the channel index, LSB first
+//                       bit7 = 1 -> update channel
+//                       bits[6:0] -> channel index
+//                     reading ER2 returns {1'b0, channel[6:0]}
+//
+// Probes are a packed vector: channel i is probes[i*32 +: 32].
+// Every channel must be exactly 32 bits wide; declare each as wire [31:0]
+// before concatenating, otherwise the channel mapping shifts.
+//
+// The probe bus is synchronized into the JTCK domain with two flops, so slow
+// changing signals (state, flags, counters) can be sampled safely. Fast
+// one-shot events still need a trigger + latch scheme.
+//
+// The whole body is wrapped in `ifndef SIM so a design using this module can
+// still be simulated with iverilog -DSIM (JTAGG is a synthesis blackbox).
+//
+// Timing note: JTAGG re-clocks JTDI on JTCK posedge, so JTDI is one cycle
+// behind JSHIFT. ER2 write samples JTDI while the delayed JSHIFT is high;
+// otherwise the enable bit is missed and the channel never updates.
+// ---------------------------------------------------------------------------
+
+module jtag_debug #(
+    parameter CHANNELS = 8
+) (
+    input wire [CHANNELS*32-1:0] probes
+);
+
+`ifndef SIM
+
+    localparam CH_W = 8;   // ER2 carries a 7-bit channel + 1-bit enable
+
+    wire jtck, jtdi, jshift, jupdate, jrstn;
+    wire jce1, jce2;
+
+    // ---- JTAGG: JTAG TAP <-> fabric bridge -------------------------------
+    reg [31:0] er1_dr   = 32'd0;   // ER1 shift-out register
+    reg [7:0]  er2_dr   = 8'd0;    // ER2 readback shift-out register
+    reg [7:0]  er2_in   = 8'd0;    // ER2 write capture register
+    reg [7:0]  channel  = 8'd0;    // currently selected channel
+    reg        jce1_q   = 1'b0;
+    reg        jce2_q   = 1'b0;
+    reg        jshift_q = 1'b0;
+
+    JTAGG #(.ER1("ENABLED"), .ER2("ENABLED")) u_jtagg (
+        .JTDO1  (er1_dr[0]),
+        .JTDO2  (er2_dr[0]),
+        .JTCK   (jtck),
+        .JTDI   (jtdi),
+        .JSHIFT (jshift),
+        .JUPDATE(jupdate),
+        .JRSTN  (jrstn),
+        .JCE1   (jce1),
+        .JCE2   (jce2),
+        .JRTI1  (),
+        .JRTI2  ()
+    );
+
+    // ---- Probe synchronization + channel mux -----------------------------
+    reg [CHANNELS*32-1:0] probe_meta = {(CHANNELS*32){1'b0}};
+    reg [CHANNELS*32-1:0] probe_sync = {(CHANNELS*32){1'b0}};
+    always @(posedge jtck) begin
+        probe_meta <= probes;
+        probe_sync <= probe_meta;
+    end
+
+    wire [CH_W-1:0] chan = (channel < CHANNELS[CH_W-1:0])
+                         ? channel : {CH_W{1'b0}};
+    wire [31:0] selected = probe_sync[chan*32 +: 32];
+
+    // ---- ER1: capture on JCE1 rising, shift out LSB first ----------------
+    always @(posedge jtck or negedge jrstn) begin
+        if (!jrstn) begin
+            er1_dr <= 32'd0;
+            jce1_q <= 1'b0;
+        end else begin
+            jce1_q <= jce1;
+            if (jce1 && !jce1_q)
+                er1_dr <= selected;
+            else if (jce1 && jshift)
+                er1_dr <= {1'b0, er1_dr[31:1]};
+        end
+    end
+
+    // ---- ER2 readback: same shape as ER1, 8 bits -------------------------
+    always @(posedge jtck or negedge jrstn) begin
+        if (!jrstn) begin
+            er2_dr <= 8'd0;
+            jce2_q <= 1'b0;
+        end else begin
+            jce2_q <= jce2;
+            if (jce2 && !jce2_q)
+                er2_dr <= {1'b0, channel[6:0]};
+            else if (jce2 && jshift)
+                er2_dr <= {1'b0, er2_dr[7:1]};
+        end
+    end
+
+    // ---- ER2 write: align JTDI with jshift_q, latch at Update-DR ---------
+    // ER1 reads shift in zeros, so the enable bit stays 0 and never changes
+    // the channel accidentally.
+    always @(posedge jtck or negedge jrstn) begin
+        if (!jrstn) begin
+            er2_in   <= 8'd0;
+            channel  <= 8'd0;
+            jshift_q <= 1'b0;
+        end else begin
+            jshift_q <= jshift;
+            if (jshift_q)
+                er2_in <= {jtdi, er2_in[7:1]};   // LSB-first serial in
+            if (jupdate && er2_in[7])
+                channel <= {1'b0, er2_in[6:0]};
+        end
+    end
+
+`endif
+
+endmodule
