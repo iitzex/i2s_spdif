@@ -14,7 +14,8 @@ module tb_spdif_tx;
     spdif_tx dut (
         .clk(clk), .reset_n(reset_n),
         .sample_valid(sample_valid), .sample_in(sample_in),
-        .sample_pop(sample_pop), .spdif_out(spdif_out), .dbg_out_clip()
+        .sample_pop(sample_pop), .spdif_out(spdif_out), .dbg_out_clip(),
+        .dbg_packed_sample()
     );
 
     wire [23:0] rx_sample;

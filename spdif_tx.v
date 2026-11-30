@@ -10,7 +10,8 @@ module spdif_tx #(
     input  wire [15:0] sample_in,
     output wire        sample_pop,
     output reg         spdif_out,
-    output wire [31:0] dbg_out_clip
+    output wire [31:0] dbg_out_clip,
+    output wire [15:0] dbg_packed_sample  // observation only: packed 16-bit payload
 );
 
     localparam [2:0] PRE_Z = 3'd0;
@@ -91,6 +92,8 @@ module spdif_tx #(
             out_clip <= out_clip + 32'd1;
     end
     assign dbg_out_clip = out_clip;
+    // Slot 12..27 of the 28-bit payload: exactly what was BMC-encoded.
+    assign dbg_packed_sample = sf_data_tx[23:8];
 
     always @(posedge clk) begin
         if (!reset_n) begin

@@ -8,18 +8,14 @@
 //   fsclk : input d2  -> output g20  (44.1 kHz = Fs)
 //   data  : input a3  -> output l20
 //
-// The same external I2S signals also feed the i2s_to_spdif core:
+// The same external I2S signals also feed the audio path:
 //   b1 = bclk (64*Fs), d2 = lrck, a3 = i2s_data
 //   Standard I2S: the MSB appears one BCLK after the LRCK edge (I2S_DELAY=1).
-//   The first 16 bits of each channel slot become the audio payload.
-//   e2 (mclk) is 512*Fs (22.4 MHz @ 44.1 kHz), so it is divided by 4 to give
-//   the core clock of 128*Fs (~5.6 MHz).  CORE_CLK_DIV can be 1 / 2 / 4.
-//   spdif_out -> d20 (BMC encoded S/PDIF)
+//   e2 (mclk) is 512*Fs (22.4 MHz), divided by 4 for core_clk = 128*Fs.
+//   spdif_out -> d20 (BMC encoded S/PDIF), retimed in the PIO output register.
 //
-// Debug input:
-//   k18 : external SPDIF used as a reference only.  An independent BMC
-//         receiver decodes k18 and reports lock, sample and continuity via
-//         JTAGG ER1.
+// Observation logic is isolated in spdif_debug.v. k18 is only a debug
+// reference; it never feeds the audio path.
 // ----------------------------------------------------------------------------
 `timescale 1ns / 1ps
 
@@ -51,19 +47,26 @@ module top_i2s_spdif #(
     wire core_clk = (CORE_CLK_DIV == 1) ? e2 :
                     (CORE_CLK_DIV == 2) ? div_cnt[0] : div_cnt[1];
 
-    // ---- power-on reset, clocked by core clock ----------------------------
+    // ---- power-on resets: one per clock domain -----------------------------
     reg [7:0] por = 8'd0;
     always @(posedge core_clk) begin
         if (!(&por))
             por <= por + 8'd1;
     end
-    wire reset_n = &por;
+    wire reset_n = &por;        // core_clk domain (audio path)
 
-    // ---- I2S -> async BRAM FIFO -> S/PDIF ---------------------------------
+    reg [7:0] por_e2 = 8'd0;
+    always @(posedge e2) begin
+        if (!(&por_e2))
+            por_e2 <= por_e2 + 8'd1;
+    end
+    wire reset_e2_n = &por_e2;  // e2 domain (observation only)
+
+    // ---- audio path: I2S -> async BRAM FIFO -> S/PDIF ----------------------
     wire spdif_out;
-    wire fifo_full, fifo_empty, fifo_rd_valid;
-    wire [31:0] dbg_status;
-    wire [15:0] dbg_peak_pos;
+    wire [31:0] dbg_bclk;
+    wire [7:0]  dbg_core;
+    wire [15:0] dbg_packed_sample;
 
     i2s_spdif_fifo #(
         .AUDIO_WIDTH(16),   // external I2S source is 16-bit
@@ -77,16 +80,17 @@ module top_i2s_spdif #(
         .lrck(d2),
         .i2s_data(a3),
         .spdif_out(spdif_out),
-        .fifo_full(fifo_full),
-        .fifo_empty(fifo_empty),
-        .fifo_rd_valid(fifo_rd_valid),
-        .dbg_status(dbg_status),
-        .dbg_peak_pos(dbg_peak_pos)
+        .fifo_full(),
+        .fifo_empty(),
+        .fifo_rd_valid(),
+        .dbg_bclk(dbg_bclk),
+        .dbg_core(dbg_core),
+        .dbg_packed_sample(dbg_packed_sample)
     );
 
     // Retimes d20 in the PIO output register. This adds exactly one core_clk
     // of latency to the already registered BMC stream; it does not change the
-    // encoded sequence. syn_useioff is only a hint: build log must confirm
+    // encoded sequence. syn_useioff is only a hint: the build log must confirm
     // that nextpnr really packed it into IOLOGIC.
     (* syn_useioff = 1 *)
     reg d20_ioff = 1'b0;
@@ -95,114 +99,25 @@ module top_i2s_spdif #(
 
     assign d20 = d20_ioff;
 
-    // ---- independent BMC decoder for k18 (reference only) ------------------
-    wire [23:0] k_sample;
-    wire        k_valid;
-    wire [2:0]  k_pre;
-    wire        k_lock;
+    // ---- observation + JTAG debug -----------------------------------------
+    // spdif_debug observes the net BEFORE the IOFF: an IOFF Q may not also
+    // feed fabric logic, or nextpnr fails to pack d20_ioff into IOLOGIC.
+    wire [8*32-1:0] dbg_probes;
 
-    spdif_rx_probe u_rx_k (
-        .clk(e2), .reset_n(reset_n), .din(k18),
-        .sample(k_sample), .valid(k_valid), .pre(k_pre), .lock(k_lock)
-    );
-
-    // ---- K18 continuity / timing diagnostics -------------------------------
-    reg [23:0] k_prev = 24'd0;
-    wire [24:0] k_delta = (k_sample >= k_prev) ?
-                         (k_sample - k_prev) : (k_prev - k_sample);
-
-    reg [15:0] k_gap_cnt = 16'd0;   // e2 cycles between subframes (~256)
-    reg [15:0] k_gap = 16'd0;
-    reg [15:0] k_total = 16'd0;     // decoded subframes
-    reg [15:0] k_jumps = 16'd0;     // |delta| > 4096
-    reg [15:0] k_delta_max = 16'd0; // max |delta|, capped at 65535
-
-    always @(posedge e2) begin
-        if (!reset_n) begin
-            k_prev <= 24'd0;
-            k_gap <= 16'd0; k_gap_cnt <= 16'd0;
-            k_total <= 16'd0; k_jumps <= 16'd0; k_delta_max <= 16'd0;
-        end else if (k_valid) begin
-            k_prev <= k_sample;
-            k_gap <= k_gap_cnt;
-            k_gap_cnt <= 16'd0;
-            k_total <= k_total + 16'd1;
-            if (k_delta > 25'd4096)
-                k_jumps <= k_jumps + 16'd1;
-            if (k_delta[15:0] > k_delta_max)
-                k_delta_max <= k_delta[15:0];
-        end else if (k_gap_cnt < 16'hFFFF) begin
-            k_gap_cnt <= k_gap_cnt + 16'd1;
-        end
-    end
-
-    // ---- edge-interval observation (does not touch the audio path) ---------
-    // ch2 = {C2, d20_min, d20_max, d20_anomaly_cnt}  -- d20 both-edge interval
-    // ch3 = {C3, b1_min,  b1_max,  b1_anomaly_cnt}   -- BCLK rising interval
-    // Resolution is one e2 cycle (44.6 ns): gross anomaly detector, not a
-    // ps jitter meter. See jitter_mon.v for the expected 4/8/12 and 8 intervals.
-    //
-    // Observe spdif_out (the net BEFORE the d20 IOFF), never d20 itself:
-    // an IOFF Q may not also feed internal fabric logic, or nextpnr fails to
-    // pack d20_ioff into IOLOGIC. The interval is unchanged; only the phase
-    // is shifted by one fixed core_clk latency.
-    wire [31:0] d20_jitter_stat;
-    wire [31:0] b1_jitter_stat;
-    wire [31:0] jitter_bad_stat;
-
-    jitter_mon u_jitter_mon (
-        .ref_clk(e2),
-        .ref_rst_n(reset_n),
+    spdif_debug u_spdif_debug (
+        .e2(e2),
+        .reset_e2_n(reset_e2_n),
+        .k18(k18),
         .sig_d20(spdif_out),
         .sig_b1(b1),
-        .d20_stat(d20_jitter_stat),
-        .b1_stat(b1_jitter_stat),
-        .bad_stat(jitter_bad_stat)
+        .dbg_packed_sample(dbg_packed_sample),
+        .dbg_bclk(dbg_bclk),
+        .dbg_core(dbg_core),
+        .probes(dbg_probes)
     );
 
-    // ---- FIFO starvation observation (does not touch audio path) ----------
-    // fifo_empty deasserts rd_valid, so spdif_tx holds its output at a
-    // subframe boundary. The old rd_und flag cannot see this: when empty,
-    // sample_pop is 0, so it never increments. Count 0->1 empty events here.
-    reg fifo_empty_q = 1'b1;
-    reg [7:0] starve_cnt = 8'd0;
-    always @(posedge core_clk) begin
-        if (!reset_n) begin
-            fifo_empty_q <= 1'b1;
-            starve_cnt   <= 8'd0;
-        end else begin
-            fifo_empty_q <= fifo_empty;
-            if (fifo_empty && !fifo_empty_q && (starve_cnt != 8'hFF))
-                starve_cnt <= starve_cnt + 8'd1;
-        end
-    end
-
-    // ---- JTAG debug channels ----------------------------------------------
-    // ch0 = {k_lock, k_pre[1:0], 5'b0, k_sample[23:0]}   -- K18 decoded sample
-    // ch4 = {C4, d20_last_bad, b1_last_bad, d20_bad_cnt, b1_bad_cnt}
-    // ch5 = {k_total[15:0], k_gap[15:0]}                  -- timing
-    // ch6, ch7 = signature
-    // temporary diagnostics with signatures so ER2 channel mis-selection is detectable
-    // ER2 channel writes are unreliable in this build (er2_in[7] races
-    // jupdate after P&R), so put the anomaly data on ch0: ER1 reads ch0 by
-    // default after TAP reset.
-    // Layout: {A5, starve_cnt[7:0], d20_last[7:0], b1_last[7:0]}.
-    // Full 8-bit intervals are needed: 16/20/24/28 would alias to 0/4/8/12.
-    wire [31:0] probe_ch0 = {8'hA5, starve_cnt,
-                             jitter_bad_stat[23:16], jitter_bad_stat[15:8]};
-    wire [31:0] probe_ch1 = {8'h5A, 8'd0, dbg_peak_pos[15:0]};
-    wire [31:0] probe_ch2 = d20_jitter_stat;
-    wire [31:0] probe_ch3 = b1_jitter_stat;
-    wire [31:0] probe_ch4 = jitter_bad_stat;
-    wire [31:0] probe_ch5 = {k_total, k_gap};
-    wire [31:0] probe_ch6 = 32'h5A5A5A5A;
-    wire [31:0] probe_ch7 = 32'hA5A5A5A5;
-
     jtag_debug #(.CHANNELS(8)) u_jtag_debug (
-        .probes({
-            probe_ch7, probe_ch6, probe_ch5, probe_ch4,
-            probe_ch3, probe_ch2, probe_ch1, probe_ch0
-        })
+        .probes(dbg_probes)
     );
 
 endmodule

@@ -10,10 +10,14 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 | --- | --- |
 | `i2s_to_spdif.v` | 轉換 IP，`AUDIO_WIDTH = 16 / 24`、`I2S_DELAY = 0 / 1`（板級用 16 + delay 1） |
 | `tb.v` | self-checking testbench：獨立 BMC 解碼器，不復用 DUT 編碼邏輯 |
-| `top_i2s_spdif.v` | 板級頂層：外部 I2S 直接導通 + S/PDIF 輸出 |
+| `top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
 | `pins_i5.lpf` | i5 腳位約束（輸入下拉、輸出 LVCMOS33） |
+| `i2s_rx.v` / `fifo_async.v` / `i2s_spdif_fifo.v` / `spdif_tx.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
+| `spdif_debug.v` | 所有 observation 集中於此：K18/d20 解碼、payload 比對、interval monitor、channel packing |
+| `sync_2ff.v` | 跨 clock domain 的兩級同步器 |
 | `jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port |
-| `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（只解 K18，debug/reference 用） |
+| `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（K18 / d20，debug/reference 用） |
+| `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
 | `rx_probe_tb.v` | `spdif_rx_probe` 的仿真 testbench（200/200 sample） |
 | `Makefile` | 仿真、IP synth、板級 build / flash / sram |
 | `sine_tb.v` | 早期正弦測試（Makefile 未使用，保留供參考） |
@@ -93,6 +97,8 @@ I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
 ```sh
 cd i2s_spdif
 make sim          # IP 仿真，16/24-bit × I2S_DELAY=0/1
+make sim_debug    # spdif_debug 仿真（channel packing + payload 比對）
+make sim_jitter   # jitter_mon 仿真
 make synth        # IP synthesizability check
 make build        # 產生 top_i2s_spdif.bit
 make flash        # 寫入 SPI flash 並讀回驗證
@@ -106,8 +112,12 @@ GigaDevice GD25Q16C（16 Mb）。
 ## JTAG debug
 
 `jtag_debug.v` 使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO。
-本板上 ER2 只能可靠選到 ch0 / ch4，因此把最重要的 K18 解碼結果放在
-**ch0（ER1 預設讀取）**，不需選 channel：
+所有 observation 集中在 `spdif_debug.v`，跨域欄位先經 `sync_2ff` 同步到
+`e2` 才打包，因此一個 32-bit channel 不會混到不同取樣時刻的欄位。
+ER2 的 8-bit bit counter 修正後，`select_channel()` 可穩定選到 ch0–ch7；
+ch0 仍是 TAP reset 後的 ER1 預設頻道。
+
+最常用的讀取（ch0 不必選 channel）：
 
 ```sh
 python3 -c "
@@ -118,29 +128,26 @@ e = Ecp5Jtag(khz=6000)
 print('idcode', hex(e.idcode()))
 for _ in range(12):
     v = e.read_er1(bits=32)
-    print('K=%06X lock=%d pre=%d' % (v & 0xFFFFFF, (v >> 31) & 1, (v >> 29) & 3))
+    print('ch0=%08X mismatch=%d unlock=%d d20_bad=%d b1_bad=%d' %
+          (v, (v >> 16) & 0xFF, (v >> 8) & 0xFF, (v >> 4) & 0xF, v & 0xF))
     time.sleep(0.05)
 "
 ```
 
-ch0 = `{k_lock, k_pre[1:0], 5'b0, k_sample[23:0]}`：K18 經
-`spdif_rx_probe` 解出的 24-bit audio。subframe 間隔約 255/256 個 `e2`
-cycles（44.1 kHz）；K18 只作為外部訊號/時序 reference，不要求與 `d20`
-的 audio 逐位元相等。
-
-其他 channel：
-
 | channel | 內容 |
 | --- | --- |
-| ch0 | K18 decoded sample / lock / preamble（ER1 預設） |
-| ch2 | 輸入 `{28'd0, e2, b1, d2, a3}` |
-| ch3 | 輸出 `{28'd0, n18, g20, k20, l20}` |
-| ch4 | `{k_jumps[15:0], k_delta_max[15:0]}`：K18 連續取樣不連續計數/最大差值 |
+| ch0 | `{A5, d20_mismatch[7:0], d20_unlock[7:0], d20_bad_cnt[3:0], b1_bad_cnt[3:0]}`（ER1 預設） |
+| ch1 | `{5A, 4'b0, in_clip, out_clip, wr_drop, rd_und, in_jump}` |
+| ch2 | `{C2, d20_min, d20_max, d20_anomaly_cnt}`：d20 both-edge interval |
+| ch3 | `{C3, b1_min, b1_max, b1_anomaly_cnt}`：BCLK rising interval |
+| ch4 | `{C4, d20_last_bad, b1_last_bad, d20_bad_cnt, b1_bad_cnt}` |
 | ch5 | `{k_total[15:0], k_gap[15:0]}`：K18 decoded 計數與 subframe 間隔 |
-| ch6/ch7 | `0x5A5A5A5A` / `0xA5A5A5A5` 簽名 |
+| ch6/ch7 | `0x5A5A5A5A` / `0xA5A5A5A5` 簽名（用來驗證選到正確 channel） |
 
-ER2 切到其他 channel 會退回 ch0 或 ch4；讀 ch4 可用
-`e.write_er2(0x84)`，回到 ch0 用 `e.write_er2(0x80)`。
+`d20_mismatch` 是「d20 解出的 audio ≠ `spdif_tx` 實際打包的 audio」的
+8-bit saturating 計數；`d20_unlock` 是 decoder lock 後再掉 lock 的次數。
+K18 只當外部時序 reference，不要求與 d20 audio 逐位元相等。
+ER2 讀值可用 `e.select_channel(n)` 驗證 readback 後再 `e.read_er1()`。
 
 ## Replay TB + VCD（I2S debug 建議入口）
 
@@ -191,7 +198,12 @@ make -B replay REPLAY_DEF='-DAUDIO_WIDTH=24 -DI2S_DELAY=0 -DNUM_FRAMES=200'
 make -B sim   -> RESULT: PASS x4 (16/24-bit × delay=0/1)
                   ALL SIMS PASS (16/24-bit, delay=0 and delay=1)
 make synth    -> Found and reported 0 problems
-make build    -> nextpnr: Program finished normally
+make -B sim_debug -> RESULT: PASS d20_got=80 mismatch=21 k_total=80
+                     (lock 後注入錯誤 expected payload，mismatch 正確遞增)
+make -B build -> IOLOGIC d20_ioff / core_clk global / critical path 仍是
+                BRAM -> volume LUT (43.94 MHz @ 12 MHz，PASS)
+make sram     -> ch0=A5000000 ch1=5A000000 ch2=C24C0000 ch3=C3880000
+                ch4=C4000000 ch6=5A5A5A5A ch7=A5A5A5A5 (channel layout 不變)
 make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
 make -B replay -> RESULT: PASS - frames=200 subframes=400 (內建 pattern)
 replay +vectors=audio10.hex +trigger=frame +trigger_frame=4 +post=2
@@ -218,7 +230,8 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
   `bclk=clk/2` 即可得到相同時序，但未逐一量測。
 - `k18` 是外部 S/PDIF 參考來源，音訊內容與 `d20` 不同，不做逐位元比對；
   只觀察 BMC lock 與取樣振幅是否同量級。
-- ER2 channel 選擇偶爾失效；若讀值异常可重試或重新連接 JTAG。
+- `d20_mismatch` 在 decoder lock 前可能出現 1 次假 preamble 計數；判定 anomaly
+  時看 lock 後的增量，不要直接拿 reset 後的絕對值。
 
 ## 還原方式
 

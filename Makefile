@@ -3,6 +3,7 @@
 #
 # Usage:
 #   make sim          - Core self-checking simulation (16-bit + 24-bit)
+#   make sim_debug    - Board debug block self-check (channel packing + CDC)
 #   make replay       - Replay I2S frames + VCD (REPLAY_ARGS=+vectors=...)
 #   make synth        - Yosys synthesizability check of the IP core
 #   make build        - Build top_i2s_spdif.bit (synth -> place & route -> pack)
@@ -26,7 +27,8 @@ TB       = tb.v
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
 BOARD_SRC = $(RTL_CORE) spdif_rx_probe.v $(TOP).v jtag_debug.v \
-	fifo_async.v i2s_rx.v spdif_tx.v i2s_spdif_fifo.v jitter_mon.v
+	fifo_async.v i2s_rx.v spdif_tx.v i2s_spdif_fifo.v jitter_mon.v \
+	sync_2ff.v spdif_debug.v
 
 JSON = $(TOP).json
 CFG  = $(TOP)_out.config
@@ -52,6 +54,18 @@ sim16d: tb16d
 
 sim24d: tb24d
 	$(VVP) ./tb24d
+
+# ---- board debug block self-check ------------------------------------------
+DEBUG_TB  = tb_spdif_debug.v
+DEBUG_BIN = tb_spdif_debug
+
+sim_debug: $(DEBUG_BIN)
+	$(VVP) ./$(DEBUG_BIN)
+
+$(DEBUG_BIN): $(DEBUG_TB) spdif_debug.v sync_2ff.v spdif_rx_probe.v \
+	jitter_mon.v spdif_tx.v
+	$(IVERILOG) -g2012 -DSIM -o $@ $(DEBUG_TB) spdif_debug.v sync_2ff.v \
+		spdif_rx_probe.v jitter_mon.v spdif_tx.v
 
 # ---- jitter monitor self-check (board-only observation logic) ---------------
 JITTER_TB  = tb_jitter_mon.v
@@ -126,8 +140,8 @@ test-flash: flash
 test-sram: sram
 
 clean:
-	rm -f tb16 tb24 tb16d tb24d $(JITTER_BIN) $(REPLAY_BIN) *.vcd replay_trigger.txt
+	rm -f tb16 tb24 tb16d tb24d $(JITTER_BIN) $(DEBUG_BIN) $(REPLAY_BIN) *.vcd replay_trigger.txt
 	rm -f $(JSON) $(CFG) $(BIT)
 
-.PHONY: all sim sim16 sim24 sim16d sim24d sim_jitter replay synth synth-board pnr build flash sram \
+.PHONY: all sim sim16 sim24 sim16d sim24d sim_debug sim_jitter replay synth synth-board pnr build flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean

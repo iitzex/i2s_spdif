@@ -41,6 +41,7 @@ module jtag_debug #(
     reg [31:0] er1_dr   = 32'd0;   // ER1 shift-out register
     reg [7:0]  er2_dr   = 8'd0;    // ER2 readback shift-out register
     reg [7:0]  er2_in   = 8'd0;    // ER2 write capture register
+    reg [3:0]  er2_bit  = 4'd0;    // shifted-bit counter (8 per ER2 access)
     reg [7:0]  channel  = 8'd0;    // currently selected channel
     reg        jce1_q   = 1'b0;
     reg        jce2_q   = 1'b0;
@@ -101,17 +102,26 @@ module jtag_debug #(
     end
 
     // ---- ER2 write: align JTDI with jshift_q, latch at Update-DR ---------
+    // jshift_q is one JTCK behind JSHIFT because JTDI is delayed. That also
+    // leaves jshift_q high for one cycle after the 8th bit, which would shift
+    // in a stray bit and move the enable bit out of er2_in[7]. Count exactly
+    // eight bits from Capture-DR and ignore the trailing cycle.
     // ER1 reads shift in zeros, so the enable bit stays 0 and never changes
     // the channel accidentally.
     always @(posedge jtck or negedge jrstn) begin
         if (!jrstn) begin
             er2_in   <= 8'd0;
+            er2_bit  <= 4'd0;
             channel  <= 8'd0;
             jshift_q <= 1'b0;
         end else begin
             jshift_q <= jshift;
-            if (jshift_q)
-                er2_in <= {jtdi, er2_in[7:1]};   // LSB-first serial in
+            if (jce2 && !jce2_q)
+                er2_bit <= 4'd0;
+            else if (jshift_q && (er2_bit < 4'd8)) begin
+                er2_in  <= {jtdi, er2_in[7:1]};  // LSB-first serial in
+                er2_bit <= er2_bit + 4'd1;
+            end
             if (jupdate && er2_in[7])
                 channel <= {1'b0, er2_in[6:0]};
         end

@@ -16,9 +16,10 @@ module i2s_spdif_fifo #(
     output wire fifo_full,
     output wire fifo_empty,
     output wire fifo_rd_valid,
-    // temporary JTAG diagnostics
-    output wire [31:0] dbg_status,
-    output wire [15:0] dbg_peak_pos
+    // temporary JTAG diagnostics, grouped by their source clock domain
+    output wire [31:0] dbg_bclk,          // bclk: {tag, peak, clip, drop, jump}
+    output wire [7:0]  dbg_core,          // core_clk: {out_clip, rd_und}
+    output wire [15:0] dbg_packed_sample  // core_clk: packed payload observation
 );
 
     // BCLK-domain reset for independent input clock.
@@ -138,16 +139,16 @@ module i2s_spdif_fifo #(
         .sample_in(fifo_rd16),
         .sample_pop(sample_pop),
         .spdif_out(spdif_out),
-        .dbg_out_clip(dbg_out_clip)
+        .dbg_out_clip(dbg_out_clip),
+        .dbg_packed_sample(dbg_packed_sample)
     );
 
-    // ch0 = {A5, in_clip, out_clip, wr_drop, rd_und, jump}  (4-bit saturating)
-    assign dbg_status = {8'hA5, 4'b0000,
-                         in_clip_sat[3:0],
-                         dbg_out_clip[3:0],
-                         wr_drop_sat[3:0],
-                         rd_und_sat[3:0],
-                         in_jump_sat[3:0]};
-    assign dbg_peak_pos = in_peak_pos;
+    // Keep each diagnostic bus in a single clock domain; spdif_debug syncs
+    // them into e2 before packing a JTAG channel.
+    assign dbg_bclk = {8'hB1, in_peak_pos[15:0],
+                       in_clip_sat[3:0],
+                       wr_drop_sat[3:0],
+                       in_jump_sat[3:0]};
+    assign dbg_core = {dbg_out_clip[3:0], rd_und_sat[3:0]};
 
 endmodule
