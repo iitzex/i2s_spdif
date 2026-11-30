@@ -13,6 +13,7 @@ module tb_jitter_mon;
 
     wire [31:0] d20_stat;
     wire [31:0] b1_stat;
+    wire [31:0] bad_stat;
 
     integer errors = 0;
 
@@ -22,7 +23,8 @@ module tb_jitter_mon;
         .sig_d20(sig_d20),
         .sig_b1(sig_b1),
         .d20_stat(d20_stat),
-        .b1_stat(b1_stat)
+        .b1_stat(b1_stat),
+        .bad_stat(bad_stat)
     );
 
     always #10 ref_clk = ~ref_clk;
@@ -155,6 +157,15 @@ module tb_jitter_mon;
         repeat (4) @(posedge ref_clk);
         check_anomaly(d20_stat, 8'hC2, 4'h3, "anomaly d20");
         check_anomaly(b1_stat,  8'hC3, 4'h7, "anomaly b1");
+        if ((bad_stat[31:24] !== 8'hC4) ||
+            (bad_stat[23:16] !== 8'd3) ||
+            (bad_stat[15:8]  !== 8'd7)) begin
+            $display("FAIL bad_stat: %08h (want C4 / d20_last=3 b1_last=7)", bad_stat);
+            errors = errors + 1;
+        end else begin
+            $display("PASS bad_stat: %08h (d20_cnt=%d b1_cnt=%d)",
+                     bad_stat, bad_stat[7:4], bad_stat[3:0]);
+        end
 
         if (errors == 0)
             $display("RESULT: PASS jitter_mon (nominal + latched anomaly)");

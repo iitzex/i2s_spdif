@@ -88,6 +88,17 @@ module i2s_spdif_fifo #(
 
     wire [15:0] fifo_rd16 = fifo_rd_data[15:0];
 
+    // Read/write rates are nearly equal, so at POR the FIFO is empty and
+    // spdif_tx holds its line at the first subframe boundary. Delay the first
+    // pop by 1024 core_clk (~16 samples) so a buffer exists before transmit.
+    reg [10:0] prefill_cnt = 11'd0;
+    always @(posedge core_clk) begin
+        if (!core_reset_n) prefill_cnt <= 11'd0;
+        else if (prefill_cnt != 11'd2047)
+            prefill_cnt <= prefill_cnt + 11'd1;
+    end
+    wire fifo_ready = fifo_rd_valid && (prefill_cnt >= 11'd1024);
+
     // ---- input diagnostics in BCLK domain ----------------------------------
     wire signed [15:0] in_s16 = wr_data[15:0];
     reg signed [15:0] in_prev = 16'sd0;
@@ -123,7 +134,7 @@ module i2s_spdif_fifo #(
     ) u_tx (
         .clk(core_clk),
         .reset_n(core_reset_n),
-        .sample_valid(fifo_rd_valid),
+        .sample_valid(fifo_ready),
         .sample_in(fifo_rd16),
         .sample_pop(sample_pop),
         .spdif_out(spdif_out),

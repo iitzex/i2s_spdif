@@ -148,6 +148,7 @@ module top_i2s_spdif #(
     // is shifted by one fixed core_clk latency.
     wire [31:0] d20_jitter_stat;
     wire [31:0] b1_jitter_stat;
+    wire [31:0] jitter_bad_stat;
 
     jitter_mon u_jitter_mon (
         .ref_clk(e2),
@@ -155,20 +156,44 @@ module top_i2s_spdif #(
         .sig_d20(spdif_out),
         .sig_b1(b1),
         .d20_stat(d20_jitter_stat),
-        .b1_stat(b1_jitter_stat)
+        .b1_stat(b1_jitter_stat),
+        .bad_stat(jitter_bad_stat)
     );
+
+    // ---- FIFO starvation observation (does not touch audio path) ----------
+    // fifo_empty deasserts rd_valid, so spdif_tx holds its output at a
+    // subframe boundary. The old rd_und flag cannot see this: when empty,
+    // sample_pop is 0, so it never increments. Count 0->1 empty events here.
+    reg fifo_empty_q = 1'b1;
+    reg [7:0] starve_cnt = 8'd0;
+    always @(posedge core_clk) begin
+        if (!reset_n) begin
+            fifo_empty_q <= 1'b1;
+            starve_cnt   <= 8'd0;
+        end else begin
+            fifo_empty_q <= fifo_empty;
+            if (fifo_empty && !fifo_empty_q && (starve_cnt != 8'hFF))
+                starve_cnt <= starve_cnt + 8'd1;
+        end
+    end
 
     // ---- JTAG debug channels ----------------------------------------------
     // ch0 = {k_lock, k_pre[1:0], 5'b0, k_sample[23:0]}   -- K18 decoded sample
-    // ch4 = {k_jumps[15:0], k_delta_max[15:0]}            -- continuity
+    // ch4 = {C4, d20_last_bad, b1_last_bad, d20_bad_cnt, b1_bad_cnt}
     // ch5 = {k_total[15:0], k_gap[15:0]}                  -- timing
     // ch6, ch7 = signature
     // temporary diagnostics with signatures so ER2 channel mis-selection is detectable
-    wire [31:0] probe_ch0 = dbg_status;
+    // ER2 channel writes are unreliable in this build (er2_in[7] races
+    // jupdate after P&R), so put the anomaly data on ch0: ER1 reads ch0 by
+    // default after TAP reset.
+    // Layout: {A5, starve_cnt[7:0], d20_last[7:0], b1_last[7:0]}.
+    // Full 8-bit intervals are needed: 16/20/24/28 would alias to 0/4/8/12.
+    wire [31:0] probe_ch0 = {8'hA5, starve_cnt,
+                             jitter_bad_stat[23:16], jitter_bad_stat[15:8]};
     wire [31:0] probe_ch1 = {8'h5A, 8'd0, dbg_peak_pos[15:0]};
     wire [31:0] probe_ch2 = d20_jitter_stat;
     wire [31:0] probe_ch3 = b1_jitter_stat;
-    wire [31:0] probe_ch4 = {k_jumps, k_delta_max};
+    wire [31:0] probe_ch4 = jitter_bad_stat;
     wire [31:0] probe_ch5 = {k_total, k_gap};
     wire [31:0] probe_ch6 = 32'h5A5A5A5A;
     wire [31:0] probe_ch7 = 32'hA5A5A5A5;

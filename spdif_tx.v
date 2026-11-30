@@ -27,12 +27,18 @@ module spdif_tx #(
     reg channel;
     reg tx_active;
 
-    wire start_tx = sample_valid && (half_cnt == 6'd0);
-    assign sample_pop = start_tx;
+    // Elastic behaviour: if the async FIFO runs dry, repeat the previous
+    // sample instead of holding the BMC line. A held line loses S/PDIF
+    // framing and is audible as a click; a repeated sample is not.
+    reg [15:0] last_sample = 16'd0;
+    wire tx_valid = sample_valid || tx_active;
+    wire [15:0] tx_sample = sample_valid ? sample_in : last_sample;
+    wire start_tx = tx_valid && (half_cnt == 6'd0);
+    assign sample_pop = sample_valid && (half_cnt == 6'd0);
 
     // LEEDH-style wide accumulator + rounding + saturation.
     // Not proprietary LEEDH; still output 16-bit S/PDIF, so not bit-perfect.
-    wire signed [15:0] sample_s16 = sample_in;
+    wire signed [15:0] sample_s16 = tx_sample;
     wire signed [31:0] scaled_wide =
         (sample_s16 * VOLUME_GAIN_Q8) + 32'sd128;
     wire signed [31:0] scaled_shift = scaled_wide >>> 8;
@@ -96,6 +102,7 @@ module spdif_tx #(
             frame_cnt  <= 8'd0;
             channel    <= 1'b0;
             tx_active  <= 1'b0;
+            last_sample <= 16'd0;
             spdif_out  <= 1'b0;
         end else if (start_tx) begin
             // First half-cell of preamble. rd_data from FIFO is valid next cycle.
@@ -103,6 +110,7 @@ module spdif_tx #(
             pre_inv   <= line_state;
             spdif_out <= pre_pattern_start[3'd7] ^ line_state;
             line_state <= pre_pattern_start[3'd7] ^ line_state;
+            last_sample <= tx_sample;
             tx_active <= 1'b1;
             half_cnt  <= 6'd1;
 

@@ -31,7 +31,9 @@ module jitter_mon (
     input  wire       sig_d20,
     input  wire       sig_b1,
     output wire [31:0] d20_stat,  // {8'hC2, min[3:0], max[3:0], anomaly[15:0]}
-    output wire [31:0] b1_stat    // {8'hC3, min[3:0], max[3:0], anomaly[15:0]}
+    output wire [31:0] b1_stat,   // {8'hC3, min[3:0], max[3:0], anomaly[15:0]}
+    output wire [31:0] bad_stat   // {8'hC4, d20_last[7:0], b1_last[7:0],
+                                  //  d20_bad_cnt[3:0], b1_bad_cnt[3:0]}
 );
 
     // ---- d20: both-edge interval ------------------------------------------
@@ -42,6 +44,8 @@ module jitter_mon (
     reg [3:0]  d20_min = 4'd0;   // 0 means "not yet captured"
     reg [3:0]  d20_max = 4'd0;
     reg [15:0] d20_other = 16'd0;
+    reg [7:0]  d20_last_bad = 8'd0;
+    reg [7:0]  d20_bad_cnt = 8'd0;
 
     // On the edge cycle cnt is also incremented, so the elapsed interval
     // is the pre-increment count plus one.
@@ -57,6 +61,8 @@ module jitter_mon (
             d20_min  <= 4'd0;
             d20_max  <= 4'd0;
             d20_other <= 16'd0;
+            d20_last_bad <= 8'd0;
+            d20_bad_cnt  <= 8'd0;
         end else begin
             d20_meta <= sig_d20;
             d20_sync <= d20_meta;
@@ -71,8 +77,13 @@ module jitter_mon (
                     d20_seen <= 1'b1;
                 end else begin
                     if ((d20_iv != 8'd4) && (d20_iv != 8'd8) &&
-                        (d20_iv != 8'd12) && (d20_other != 16'hFFFF))
-                        d20_other <= d20_other + 16'd1;
+                        (d20_iv != 8'd12)) begin
+                        if (d20_other != 16'hFFFF)
+                            d20_other <= d20_other + 16'd1;
+                        d20_last_bad <= d20_iv;
+                        if (d20_bad_cnt != 8'hFF)
+                            d20_bad_cnt <= d20_bad_cnt + 8'd1;
+                    end
                     if ((d20_min == 4'd0) || (d20_iv[3:0] < d20_min))
                         d20_min <= d20_iv[3:0];
                     if (d20_iv[3:0] > d20_max)
@@ -91,6 +102,8 @@ module jitter_mon (
     reg [3:0]  b1_min = 4'd0;
     reg [3:0]  b1_max = 4'd0;
     reg [15:0] b1_dev = 16'd0;
+    reg [7:0]  b1_last_bad = 8'd0;
+    reg [7:0]  b1_bad_cnt = 8'd0;
 
     wire [7:0] b1_iv = b1_cnt + 8'd1;
 
@@ -104,6 +117,8 @@ module jitter_mon (
             b1_min  <= 4'd0;
             b1_max  <= 4'd0;
             b1_dev  <= 16'd0;
+            b1_last_bad <= 8'd0;
+            b1_bad_cnt  <= 8'd0;
         end else begin
             b1_meta <= sig_b1;
             b1_sync <= b1_meta;
@@ -116,8 +131,13 @@ module jitter_mon (
                 if (!b1_seen) begin
                     b1_seen <= 1'b1;
                 end else begin
-                    if ((b1_iv != 8'd8) && (b1_dev != 16'hFFFF))
-                        b1_dev <= b1_dev + 16'd1;
+                    if (b1_iv != 8'd8) begin
+                        if (b1_dev != 16'hFFFF)
+                            b1_dev <= b1_dev + 16'd1;
+                        b1_last_bad <= b1_iv;
+                        if (b1_bad_cnt != 8'hFF)
+                            b1_bad_cnt <= b1_bad_cnt + 8'd1;
+                    end
                     if ((b1_min == 4'd0) || (b1_iv[3:0] < b1_min))
                         b1_min <= b1_iv[3:0];
                     if (b1_iv[3:0] > b1_max)
@@ -130,5 +150,7 @@ module jitter_mon (
 
     assign d20_stat = {8'hC2, d20_min, d20_max, d20_other[15:0]};
     assign b1_stat  = {8'hC3, b1_min,  b1_max,  b1_dev[15:0]};
+    assign bad_stat = {8'hC4, d20_last_bad[7:0], b1_last_bad[7:0],
+                       d20_bad_cnt[3:0], b1_bad_cnt[3:0]};
 
 endmodule
