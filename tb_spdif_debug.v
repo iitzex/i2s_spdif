@@ -81,12 +81,12 @@ module tb_spdif_debug;
         repeat (16) @(posedge e2);
         reset_e2_n <= 1'b1;
 
-        // The decoder can see a false preamble before it locks; that startup
-        // count is part of the original saturating-counter behavior. Measure
-        // only the steady-state delta after lock.
+        // Mismatch is counted only after lock, so a matching stream must keep
+        // the counter at zero even if the decoder sees a false preamble first.
         wait (d20_got >= 40);
         #1;
         check(dut.u_rx_d20.lock, "d20 decoder did not lock");
+        check(dut.d20_mismatch == 8'd0, "mismatch on matching payload");
         check(dut.k_total > 0, "k18 decoder counted no subframes");
         mismatch_before = dut.d20_mismatch;
 

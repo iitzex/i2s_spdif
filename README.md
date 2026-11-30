@@ -81,7 +81,7 @@ I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
 | bclk | `b1` | `k20` | 2.9 MHz = 64 × Fs |
 | fsclk / LRCK | `d2` | `g20` | 44.1 kHz = Fs |
 | data | `a3` | `l20` | 24-bit MSB first |
-| S/PDIF out | — | `d20` | BMC encoded，`DRIVE=8 SLEWRATE=FAST` |
+| S/PDIF out | — | `d20` | BMC encoded，`DRIVE=4 SLEWRATE=SLOW`（見 `pins_i5.lpf`） |
 | SPDIF ref | `k18` | — | 外部參考輸入，只解碼觀察，不與 `d20` 比對 |
 
 `AUDIO_WIDTH = 16` + `I2S_DELAY = 1`：標準 I2S 在 LRCK edge 後延遲一個 BCLK
@@ -198,10 +198,11 @@ make -B replay REPLAY_DEF='-DAUDIO_WIDTH=24 -DI2S_DELAY=0 -DNUM_FRAMES=200'
 make -B sim   -> RESULT: PASS x4 (16/24-bit × delay=0/1)
                   ALL SIMS PASS (16/24-bit, delay=0 and delay=1)
 make synth    -> Found and reported 0 problems
-make -B sim_debug -> RESULT: PASS d20_got=80 mismatch=21 k_total=80
-                     (lock 後注入錯誤 expected payload，mismatch 正確遞增)
+make -B sim_debug -> RESULT: PASS d20_got=80 mismatch=20 k_total=80
+                     (lock 前 false preamble 不計數；注入錯誤 expected payload
+                      後 mismatch 正確遞增)
 make -B build -> IOLOGIC d20_ioff / core_clk global / critical path 仍是
-                BRAM -> volume LUT (43.94 MHz @ 12 MHz，PASS)
+                BRAM -> volume LUT (43.95 MHz @ 12 MHz，PASS)
 make sram     -> ch0=A5000000 ch1=5A000000 ch2=C24C0000 ch3=C3880000
                 ch4=C4000000 ch6=5A5A5A5A ch7=A5A5A5A5 (channel layout 不變)
 make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
@@ -230,8 +231,8 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
   `bclk=clk/2` 即可得到相同時序，但未逐一量測。
 - `k18` 是外部 S/PDIF 參考來源，音訊內容與 `d20` 不同，不做逐位元比對；
   只觀察 BMC lock 與取樣振幅是否同量級。
-- `d20_mismatch` 在 decoder lock 前可能出現 1 次假 preamble 計數；判定 anomaly
-  時看 lock 後的增量，不要直接拿 reset 後的絕對值。
+- `d20_mismatch` 只在 decoder lock 後計數；lock 前的假 preamble 不會污染
+  saturating counter，因此 reset 後的絕對值可直接判定。
 
 ## 還原方式
 

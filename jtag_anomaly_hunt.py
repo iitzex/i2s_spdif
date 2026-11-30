@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Long-run JTAGG hunt for intermittent S/PDIF crackling.
 
-This build's ER2 channel register is unreliable after place-and-route, so the
-monitor reads ch0 only: ER1 selects ch0 by default after a TAP reset.
+Reads ch0, which is the ER1 default after a TAP reset (other channels can be
+selected with e.select_channel(n) once ER2 readback has been verified).
 
-    ch0 = {A5, starve_cnt[7:0], d20_last_bad[7:0], b1_last_bad[7:0]}
+    ch0 = {A5, d20_mismatch[7:0], d20_unlock[7:0],
+           d20_bad_cnt[3:0], b1_bad_cnt[3:0]}
 
-starve_cnt counts FIFO 0->1 empty transitions: a starving FIFO makes spdif_tx
-hold the BMC line, which is audible as a click.
-d20_last_bad / b1_last_bad are the FULL interval (in e2 cycles = 44.6 ns) of
-the most recent out-of-range edge. Legal values: d20 = 4/8/12, b1 = 8.
+d20_mismatch counts decoded d20 payloads that differ from the word spdif_tx
+actually packed; d20_unlock counts losses of decoder lock after it locked.
+d20_bad_cnt / b1_bad_cnt count out-of-range edge intervals, latched so a slow
+poll can still see one-shot events.
 
 Usage:
     python3 jtag_anomaly_hunt.py --seconds 1800 --log /tmp/i2s_hunt.log
@@ -32,9 +33,10 @@ def dec(v):
     if ((v >> 24) & 0xFF) != 0xA5:
         return None
     return {
-        'starve':   (v >> 16) & 0xFF,
-        'd20_last': (v >> 8) & 0xFF,
-        'b1_last':  v & 0xFF,
+        'mismatch': (v >> 16) & 0xFF,
+        'unlock':   (v >> 8) & 0xFF,
+        'd20_bad':  (v >> 4) & 0xF,
+        'b1_bad':   v & 0xF,
     }
 
 
@@ -77,14 +79,16 @@ def main():
             changed = any(d[k] != base[k] for k in d)
             if changed:
                 events += 1
-                line = ('%s EVENT starve=%d d20_last=%d b1_last=%d' %
-                        (now(), d['starve'], d['d20_last'], d['b1_last']))
+                line = ('%s EVENT mismatch=%d unlock=%d d20_bad=%d b1_bad=%d' %
+                        (now(), d['mismatch'], d['unlock'],
+                         d['d20_bad'], d['b1_bad']))
                 base = dict(d)
             else:
                 elapsed = time.time() - t0
                 if elapsed - last_heartbeat >= 10.0:
-                    line = ('%s quiet starve=%d d20_last=%d b1_last=%d' %
-                            (now(), d['starve'], d['d20_last'], d['b1_last']))
+                    line = ('%s quiet mismatch=%d unlock=%d d20_bad=%d b1_bad=%d' %
+                            (now(), d['mismatch'], d['unlock'],
+                             d['d20_bad'], d['b1_bad']))
                     last_heartbeat = elapsed
                 else:
                     time.sleep(args.interval)

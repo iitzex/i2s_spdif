@@ -106,6 +106,8 @@ module spdif_debug (
     // Legal BMC edge intervals can coexist with a wrong decoded audio word.
     // Compare the decoded net feeding the IOFF with the payload spdif_tx
     // actually packed. tx_exp_sync is settled well before d20_valid asserts.
+    // Count only after lock: the decoder can emit one false-preamble sample
+    // during startup, and the saturating counter is not cleared until POR.
     wire [23:0] d20_sample;
     wire        d20_valid;
     wire [2:0]  d20_pre;
@@ -127,9 +129,11 @@ module spdif_debug (
             d20_unlock   <= 8'd0;
             d20_lock_q   <= 1'b0;
         end else if (d20_valid) begin
-            if ((d20_sample[23:8] != tx_exp_sync) && (d20_mismatch != 8'hFF))
+            if (d20_lock &&
+                (d20_sample[23:8] != tx_exp_sync) && (d20_mismatch != 8'hFF))
                 d20_mismatch <= d20_mismatch + 8'd1;
             // Only count a real lock loss after the decoder has locked once.
+            // This must stay outside the d20_lock gate above.
             if (d20_lock_q && !d20_lock && (d20_unlock != 8'hFF))
                 d20_unlock <= d20_unlock + 8'd1;
             d20_lock_q <= d20_lock;
