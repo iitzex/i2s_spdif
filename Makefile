@@ -26,7 +26,7 @@ TB       = tb.v
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
 BOARD_SRC = $(RTL_CORE) spdif_rx_probe.v $(TOP).v jtag_debug.v \
-	fifo_async.v i2s_rx.v spdif_tx.v i2s_spdif_fifo.v
+	fifo_async.v i2s_rx.v spdif_tx.v i2s_spdif_fifo.v jitter_mon.v
 
 JSON = $(TOP).json
 CFG  = $(TOP)_out.config
@@ -52,6 +52,16 @@ sim16d: tb16d
 
 sim24d: tb24d
 	$(VVP) ./tb24d
+
+# ---- jitter monitor self-check (board-only observation logic) ---------------
+JITTER_TB  = tb_jitter_mon.v
+JITTER_BIN = tb_jitter_mon
+
+sim_jitter: $(JITTER_BIN)
+	$(VVP) ./$(JITTER_BIN)
+
+$(JITTER_BIN): $(JITTER_TB) jitter_mon.v
+	$(IVERILOG) -g2012 -DSIM -o $@ $(JITTER_TB) jitter_mon.v
 
 tb16: $(TB) $(RTL_CORE)
 	$(IVERILOG) -g2012 -DAUDIO_WIDTH=16 -DNUM_FRAMES=200 -DSIM -o $@ $(TB) $(RTL_CORE)
@@ -116,8 +126,8 @@ test-flash: flash
 test-sram: sram
 
 clean:
-	rm -f tb16 tb24 tb16d tb24d $(REPLAY_BIN) *.vcd replay_trigger.txt
+	rm -f tb16 tb24 tb16d tb24d $(JITTER_BIN) $(REPLAY_BIN) *.vcd replay_trigger.txt
 	rm -f $(JSON) $(CFG) $(BIT)
 
-.PHONY: all sim sim16 sim24 sim16d sim24d replay synth synth-board pnr build flash sram \
+.PHONY: all sim sim16 sim24 sim16d sim24d sim_jitter replay synth synth-board pnr build flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean

@@ -84,7 +84,16 @@ module top_i2s_spdif #(
         .dbg_peak_pos(dbg_peak_pos)
     );
 
-    assign d20 = spdif_out;
+    // Retimes d20 in the PIO output register. This adds exactly one core_clk
+    // of latency to the already registered BMC stream; it does not change the
+    // encoded sequence. syn_useioff is only a hint: build log must confirm
+    // that nextpnr really packed it into IOLOGIC.
+    (* syn_useioff = 1 *)
+    reg d20_ioff = 1'b0;
+    always @(posedge core_clk)
+        d20_ioff <= spdif_out;
+
+    assign d20 = d20_ioff;
 
     // ---- independent BMC decoder for k18 (reference only) ------------------
     wire [23:0] k_sample;
@@ -127,17 +136,38 @@ module top_i2s_spdif #(
         end
     end
 
+    // ---- edge-interval observation (does not touch the audio path) ---------
+    // ch2 = {C2, d20_min, d20_max, d20_anomaly_cnt}  -- d20 both-edge interval
+    // ch3 = {C3, b1_min,  b1_max,  b1_anomaly_cnt}   -- BCLK rising interval
+    // Resolution is one e2 cycle (44.6 ns): gross anomaly detector, not a
+    // ps jitter meter. See jitter_mon.v for the expected 4/8/12 and 8 intervals.
+    //
+    // Observe spdif_out (the net BEFORE the d20 IOFF), never d20 itself:
+    // an IOFF Q may not also feed internal fabric logic, or nextpnr fails to
+    // pack d20_ioff into IOLOGIC. The interval is unchanged; only the phase
+    // is shifted by one fixed core_clk latency.
+    wire [31:0] d20_jitter_stat;
+    wire [31:0] b1_jitter_stat;
+
+    jitter_mon u_jitter_mon (
+        .ref_clk(e2),
+        .ref_rst_n(reset_n),
+        .sig_d20(spdif_out),
+        .sig_b1(b1),
+        .d20_stat(d20_jitter_stat),
+        .b1_stat(b1_jitter_stat)
+    );
+
     // ---- JTAG debug channels ----------------------------------------------
     // ch0 = {k_lock, k_pre[1:0], 5'b0, k_sample[23:0]}   -- K18 decoded sample
-    // ch2 = inputs, ch3 = outputs
     // ch4 = {k_jumps[15:0], k_delta_max[15:0]}            -- continuity
     // ch5 = {k_total[15:0], k_gap[15:0]}                  -- timing
     // ch6, ch7 = signature
     // temporary diagnostics with signatures so ER2 channel mis-selection is detectable
     wire [31:0] probe_ch0 = dbg_status;
     wire [31:0] probe_ch1 = {8'h5A, 8'd0, dbg_peak_pos[15:0]};
-    wire [31:0] probe_ch2 = {28'd0, e2, b1, d2, a3};
-    wire [31:0] probe_ch3 = {28'd0, n18, g20, k20, l20};
+    wire [31:0] probe_ch2 = d20_jitter_stat;
+    wire [31:0] probe_ch3 = b1_jitter_stat;
     wire [31:0] probe_ch4 = {k_jumps, k_delta_max};
     wire [31:0] probe_ch5 = {k_total, k_gap};
     wire [31:0] probe_ch6 = 32'h5A5A5A5A;
