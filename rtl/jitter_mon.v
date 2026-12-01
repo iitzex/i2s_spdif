@@ -1,22 +1,22 @@
 // Observation-only edge-interval monitor for Colorlight i5.
 // ---------------------------------------------------------------------------
-// ref_clk = e2 (22.4 MHz), so one ref_clk cycle = 44.6 ns.
+// ref_clk = mclk (22.4 MHz), so one ref_clk cycle = 44.6 ns.
 //
-// d20 is BMC-encoded S/PDIF retimed by core_clk = e2/4 (5.6 MHz).
+// d20 is BMC-encoded S/PDIF retimed by core_clk = mclk/4 (5.6 MHz).
 // spdif_tx emits one output value per half-cell and uses 128 clks per
 // subframe (64 half-cells), so one half-cell = 1 core_clk = 4 ref_clk
 // cycles. Legal both-edge intervals of d20 are 4 (data=1), 8 (data=0),
 // and 12 (the 3-half-cell run in a Z/X/Y preamble).
 //
-// b1 is the external BCLK = e2/8 (2.8 MHz), so its rising-edge interval
+// b1 is the external BCLK = mclk/8 (2.8 MHz), so its rising-edge interval
 // is 8 ref_clk cycles.
 //
-// Sampling is on the NEGEDGE of e2: core_clk is derived from e2 posedges,
-// so d20 changes at e2 posedges and a negedge sample is half a cycle away
+// Sampling is on the NEGEDGE of mclk: core_clk is derived from mclk posedges,
+// so d20 changes at mclk posedges and a negedge sample is half a cycle away
 // from that transition (avoids metastability in the sync chain).
 //
 // LIMITATION: this is NOT a ps-level jitter meter. Its resolution is one
-// e2 cycle (44.6 ns). It detects gross anomalies (glitches, wrong retime,
+// mclk cycle (44.6 ns). It detects gross anomalies (glitches, wrong retime,
 // external clock instability) and latches them into saturating counters so
 // a slow JTAG poll (~1 Hz) can still observe one-shot events. If the
 // anomaly counters stay at 0 but audible clicks remain, the cause is
@@ -26,7 +26,7 @@
 `timescale 1ns / 1ps
 
 module jitter_mon (
-    input  wire       ref_clk,    // e2, 22.4 MHz
+    input  wire       ref_clk,    // mclk, 22.4 MHz
     input  wire       ref_rst_n,  // system POR
     input  wire       sig_d20,
     input  wire       sig_b1,

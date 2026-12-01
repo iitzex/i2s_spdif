@@ -144,7 +144,7 @@ module i2s_spdif_fifo #(
     );
 
     // Keep each diagnostic bus in a single clock domain; spdif_debug syncs
-    // them into e2 before packing a JTAG channel.
+    // them into mclk before packing a JTAG channel.
     assign dbg_bclk = {8'hB1, in_peak_pos[15:0],
                        in_clip_sat[3:0],
                        wr_drop_sat[3:0],

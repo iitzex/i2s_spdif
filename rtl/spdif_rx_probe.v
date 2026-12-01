@@ -19,7 +19,7 @@ module spdif_rx_probe (
     reg s0 = 1'b0;
     reg s1 = 1'b0;
     reg prev = 1'b0;
-    reg [3:0] cyc = 4'd0;          // e2 cycles since last line transition
+    reg [3:0] cyc = 4'd0;          // mclk cycles since last line transition
     wire in = s1;
 
     always @(posedge clk) begin

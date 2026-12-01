@@ -19,26 +19,26 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 
 ```
 外部音源（Colorlight i5 引腳）
-  e2 mclk 22.4 MHz ──┬─ passthrough → n18
-  b1 bclk  2.9 MHz ──┼─ passthrough → k20
-  d2 lrck  44.1 kHz ─┼─ passthrough → g20
-  a3 data           ─┴─ passthrough → l20
+  mclk 22.4 MHz ──┬─ passthrough → n18
+  BCLK 2.9 MHz ──┼─ passthrough → k20
+  LRCK 44.1 kHz ─┼─ passthrough → g20
+  DOUT              ─┴─ passthrough → l20
        │（同一組外部 I2S 也餵音訊路徑）
        ▼
 i2s_rx（bclk 域）→ fifo_async（BRAM 1024×16，bclk → core_clk）
        → spdif_tx（core_clk 域：BMC 編碼 + 音量）→ d20_ioff（IOLOGIC）→ d20
 
 觀測（與音訊路徑隔離）：
-spdif_debug（全在 e2 域）→ jtag_debug（JTAGG hard primitive）→ host/ 腳本
+spdif_debug（全在 mclk 域）→ jtag_debug（JTAGG hard primitive）→ host/ 腳本
 ```
 
 三個時脈域，各自有獨立的 POR 計數器：
 
 | 時脈 | 來源 | 頻率 | 用途 |
 | --- | --- | --- | --- |
-| `e2` | 外部 mclk | 22.4 MHz | passthrough、全部觀測邏輯 |
+| `mclk` | 外部 mclk | 22.4 MHz | passthrough、全部觀測邏輯 |
 | `bclk` | 外部 b1 | 2.9 MHz（64·Fs） | `i2s_rx` 採樣、FIFO 寫入端 |
-| `core_clk` | e2 ÷ `CORE_CLK_DIV`（=4） | 5.6 MHz（128·Fs） | FIFO 讀取端、`spdif_tx`、d20 輸出 retime |
+| `core_clk` | mclk ÷ `CORE_CLK_DIV`（=4） | 5.6 MHz（128·Fs） | FIFO 讀取端、`spdif_tx`、d20 輸出 retime |
 
 關鍵設計約定：
 
@@ -167,12 +167,12 @@ I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
 
 | 訊號 | 外部輸入 | 直接輸出 | 實際頻率 |
 | --- | --- | --- | --- |
-| mclk | `e2` | `n18` | 22.4 MHz = 512 × Fs |
+| mclk | `mclk` | `n18` | 22.4 MHz = 512 × Fs |
 | bclk | `b1` | `k20` | 2.9 MHz = 64 × Fs |
 | fsclk / LRCK | `d2` | `g20` | 44.1 kHz = Fs |
 | data | `a3` | `l20` | 24-bit MSB first |
 | S/PDIF out | — | `d20` | BMC encoded，`DRIVE=4 SLEWRATE=SLOW`（見 `pins_i5.lpf`） |
-| SPDIF ref | `k18` | — | 外部參考輸入，只解碼觀察，不與 `d20` 比對 |
+
 
 `AUDIO_WIDTH = 16` + `I2S_DELAY = 1`：標準 I2S 在 LRCK edge 後延遲一個 BCLK
 才出現 MSB，取該 channel slot 的前 16 個資料 bit；S/PDIF slot 8–11 與 AUX 補 0。
@@ -213,7 +213,7 @@ commit hash 只記錄 bitstream 來源，不代表目前 HEAD；若要回復到�
 
 `rtl/jtag_debug.v` 使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO。
 所有 observation 集中在 `rtl/spdif_debug.v`，跨域欄位先經 `sync_2ff` 同步到
-`e2` 才打包，因此一個 32-bit channel 不會混到不同取樣時刻的欄位。
+`mclk` 才打包，因此一個 32-bit channel 不會混到不同取樣時刻的欄位。
 ER2 的 8-bit bit counter 修正後，`select_channel()` 可穩定選到 ch0–ch7；
 ch0 仍是 TAP reset 後的 ER1 預設頻道。
 
@@ -320,7 +320,7 @@ make -B build -> IOLOGIC d20_ioff / core_clk global；core_clk fmax
                 70.73/70.08 MHz @ 12 MHz（原 42.00/44.02），critical path
                 變成 sample_gain_r -> gain -> sf_data_tx (14.27 ns)
 make sram     -> ch0/ch1/ch2/ch5/ch6/ch7 不變；ch3/ch4 的 b1 interval 偶發
-                1 次 5~7 e2 cycle glitch（新舊 bitstream 都出現過，屬啟動
+                1 次 5~7 mclk cycle glitch（新舊 bitstream 都出現過，屬啟動
                 一次性事件；d20_mismatch / unlock / rd_und 全為 0）
 make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
                  （含 sample_gain_r pipeline；曾遇 TDO stuck，重插電源後成功）
@@ -331,8 +331,8 @@ replay +trigger=frame +trigger_frame=4 +post=2
                  故時間較舊值差 81 ns）
 replay +trigger=error +inject_frame=3 +post=2
               -> ERROR frame 3 ch 0；TRIGGER reason=error；RESULT: FAIL（預期）
-JTAG ER1      -> K18 lock=1，subframe gap 255/256 e2 cycles
-JTAG d20      -> BMC decode lock=1、parity 正確、間隔 255 e2 cycles；
+JTAG ER1      -> K18 lock=1，subframe gap 255/256 mclk cycles
+JTAG d20      -> BMC decode lock=1、parity 正確、間隔 255 mclk cycles；
                   I2S_DELAY=1 後 audio 正常
 DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使用者確認）
 仿真          -> RESULT: PASS valids=200 lock=1 (spdif_rx_probe)
@@ -349,7 +349,7 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
 
 - 只驗證 16/24-bit、44.1 kHz；其他取樣率只要維持 `clk=128Fs`、
   `bclk=clk/2` 即可得到相同時序，但未逐一量測。
-- `k18` 是外部 S/PDIF 參考來源，音訊內容與 `d20` 不同，不做逐位元比對；
+
   只觀察 BMC lock 與取樣振幅是否同量級。
 - `d20_mismatch` 只在 decoder lock 後計數；lock 前的假 preamble 不會污染
   saturating counter，因此 reset 後的絕對值可直接判定。

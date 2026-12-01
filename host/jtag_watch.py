@@ -85,7 +85,7 @@ def decode_ch4(v):
 
 
 def decode_interval(v, sig):
-    """ch2 (d20) / ch3 (b1): {tag, min[3:0], max[3:0], anomaly[15:0]}."""
+    """ch2 (d20) / ch3 (BCLK): {tag, min[3:0], max[3:0], anomaly[15:0]}."""
     if ((v >> 24) & 0xFF) != sig:
         return None
     return {
@@ -248,9 +248,9 @@ def run_anomaly(args):
 def run_interval(args):
     """ch2/ch3 edge-interval monitor (original jtag_jitter_read.py).
 
-    Expected intervals (resolution = one e2 cycle = 44.6 ns):
+    Expected intervals (resolution = one mclk cycle = 44.6 ns):
         d20 both-edge : 4 / 8 / 12  (1 / 2 / 3 half-cells; 12 = Z/X/Y preamble)
-        b1  rising    : 8            (BCLK = e2/8, 50% duty)
+        BCLK  rising  : 8            (BCLK = mclk/8, 50% duty)
 
     This is NOT a ps jitter meter. It latches gross interval anomalies into
     saturating counters so a ~1 Hz JTAG poll can still see one-shot events.
@@ -262,7 +262,7 @@ def run_interval(args):
     reads = 0
     bad2 = bad3 = 0
     last_print = 0.0
-    last = {"d20": None, "b1": None}
+    last = {"d20": None}
 
     with open(args.log, "w") as log:
         while time.time() - started < args.seconds:

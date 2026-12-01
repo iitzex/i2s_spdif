@@ -5,11 +5,11 @@ module rx_probe_tb;
     localparam integer WIDTH = 24;
     localparam real E2_HALF_NS = (1.0 / (2.0 * 512.0 * 48000.0)) * 1e9;
 
-    reg e2 = 1'b0;
-    always #(E2_HALF_NS) e2 = ~e2;
+    reg mclk = 1'b0;
+    always #(E2_HALF_NS) mclk = ~mclk;
 
     reg [1:0] div = 2'd0;
-    always @(posedge e2) div <= div + 2'd1;
+    always @(posedge mclk) div <= div + 2'd1;
     wire core_clk = div[1];
 
     reg [7:0] por = 8'd0;
@@ -38,7 +38,7 @@ module rx_probe_tb;
     initial begin
         cur_sample = sample_for(16'd0, 1'b0);
         i2s_data = cur_sample[WIDTH-1];
-        repeat (16) @(posedge e2);
+        repeat (16) @(posedge mclk);
     end
 
     always @(posedge bclk) if (reset_n) bcnt <= bcnt + 1;
@@ -74,7 +74,7 @@ module rx_probe_tb;
     wire [2:0]  rx_pre;
     wire        rx_lock;
     spdif_rx_probe u_rx (
-        .clk(e2), .reset_n(reset_n), .din(spdif_out),
+        .clk(mclk), .reset_n(reset_n), .din(spdif_out),
         .sample(rx_sample), .valid(rx_valid), .pre(rx_pre), .lock(rx_lock)
     );
 
@@ -88,7 +88,7 @@ module rx_probe_tb;
     end
 
     reg prev_lr = 1'b0;
-    always @(posedge e2) if (reset_n) begin
+    always @(posedge mclk) if (reset_n) begin
         prev_lr <= lrck;
         if (lrck ^ prev_lr) begin
             for (qi = 15; qi > 0; qi = qi - 1) begin
@@ -106,7 +106,7 @@ module rx_probe_tb;
     integer k;
     reg found;
     reg [2:0] found_pre;
-    always @(posedge e2) if (reset_n && rx_valid) begin
+    always @(posedge mclk) if (reset_n && rx_valid) begin
         valids = valids + 1;
         if (valids <= 3) begin
             if (valids <= 2)

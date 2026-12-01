@@ -3,7 +3,7 @@
 // ----------------------------------------------------------------------------
 // All four I2S signals come from external pins and are driven straight out:
 //
-//   mclk  : input e2  -> output n18  (22.4 MHz = 512*Fs)
+//   mclk  : input mclk  -> output n18  (22.4 MHz = 512*Fs)
 //   bclk  : input b1  -> output k20  (2.9 MHz = 64*Fs)
 //   fsclk : input d2  -> output g20  (44.1 kHz = Fs)
 //   data  : input a3  -> output l20
@@ -11,22 +11,21 @@
 // The same external I2S signals also feed the audio path:
 //   b1 = bclk (64*Fs), d2 = lrck, a3 = i2s_data
 //   Standard I2S: the MSB appears one BCLK after the LRCK edge (I2S_DELAY=1).
-//   e2 (mclk) is 512*Fs (22.4 MHz), divided by 4 for core_clk = 128*Fs.
+//   mclk (mclk) is 512*Fs (22.4 MHz), divided by 4 for core_clk = 128*Fs.
 //   spdif_out -> d20 (BMC encoded S/PDIF), retimed in the PIO output register.
 //
-// Observation logic is isolated in spdif_debug.v. k18 is only a debug
-// reference; it never feeds the audio path.
+// Observation logic is isolated in spdif_debug.v. debug logic isolated.
 // ----------------------------------------------------------------------------
 `timescale 1ns / 1ps
 
 module top_i2s_spdif #(
     parameter CORE_CLK_DIV = 4      // MCLK/Fs: 1=128, 2=256, 4=512
 ) (
-    input  wire e2,    // external mclk  (22.4 MHz)
-    input  wire b1,    // external bclk  (2.9 MHz)
-    input  wire d2,    // external fsclk / LRCK (44.1 kHz)
-    input  wire a3,    // external data
-    input  wire k18,   // external reference SPDIF (debug)
+    input  wire mclk,  // external mclk  (22.4 MHz)
+    input  wire BCLK,  // external bclk  (2.9 MHz)
+    input  wire LRCK,  // external fsclk / LRCK (44.1 kHz)
+    input  wire DOUT,  // external data
+
     output wire g20,   // fsclk
     output wire k20,   // bclk
     output wire l20,   // data
@@ -35,16 +34,16 @@ module top_i2s_spdif #(
 );
 
     // ---- direct pass-through ----------------------------------------------
-    assign n18 = e2;   // mclk  pass-through
-    assign g20 = d2;   // fsclk pass-through
-    assign k20 = b1;   // bclk  pass-through
-    assign l20 = a3;   // data  pass-through
+    assign n18 = mclk;   // mclk  pass-through
+    assign g20 = LRCK;   // fsclk pass-through
+    assign k20 = BCLK;   // bclk  pass-through
+    assign l20 = DOUT;   // data  pass-through
 
     // ---- core clock: MCLK / CORE_CLK_DIV -> 128*Fs ------------------------
     reg [1:0] div_cnt = 2'd0;
-    always @(posedge e2)
+    always @(posedge mclk)
         div_cnt <= div_cnt + 2'd1;
-    wire core_clk = (CORE_CLK_DIV == 1) ? e2 :
+    wire core_clk = (CORE_CLK_DIV == 1) ? mclk :
                     (CORE_CLK_DIV == 2) ? div_cnt[0] : div_cnt[1];
 
     // ---- power-on resets: one per clock domain -----------------------------
@@ -56,11 +55,11 @@ module top_i2s_spdif #(
     wire reset_n = &por;        // core_clk domain (audio path)
 
     reg [7:0] por_e2 = 8'd0;
-    always @(posedge e2) begin
+    always @(posedge mclk) begin
         if (!(&por_e2))
             por_e2 <= por_e2 + 8'd1;
     end
-    wire reset_e2_n = &por_e2;  // e2 domain (observation only)
+    wire reset_e2_n = &por_e2;  // mclk domain (observation only)
 
     // ---- audio path: I2S -> async BRAM FIFO -> S/PDIF ----------------------
     wire spdif_out;
@@ -76,9 +75,9 @@ module top_i2s_spdif #(
     ) u_spdif_fifo (
         .core_clk(core_clk),
         .core_reset_n(reset_n),
-        .bclk(b1),
-        .lrck(d2),
-        .i2s_data(a3),
+        .bclk(BCLK),
+        .lrck(LRCK),
+        .i2s_data(DOUT),
         .spdif_out(spdif_out),
         .fifo_full(),
         .fifo_empty(),
@@ -105,11 +104,10 @@ module top_i2s_spdif #(
     wire [8*32-1:0] dbg_probes;
 
     spdif_debug u_spdif_debug (
-        .e2(e2),
+        .mclk(mclk),
         .reset_e2_n(reset_e2_n),
-        .k18(k18),
         .sig_d20(spdif_out),
-        .sig_b1(b1),
+        .sig_b1(BCLK),
         .dbg_packed_sample(dbg_packed_sample),
         .dbg_bclk(dbg_bclk),
         .dbg_core(dbg_core),
