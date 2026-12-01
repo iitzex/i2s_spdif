@@ -4,6 +4,54 @@
 biphase-mark 單線輸出。包含可參數化 IP、self-checking testbench，以及
 Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 
+- [架構總覽](#架構總覽)
+- [檔案](#檔案)
+- [IP 介面與時序假設](#ip-介面與時序假設)
+- [板級設計](#板級設計)
+- [建置與燒錄](#建置與燒錄)
+- [JTAG debug](#jtag-debug)
+- [Replay TB + VCD](#replay-tb--vcdi2s-debug-建議入口)
+- [驗證證據](#驗證證據實際執行)
+- [已知限制](#已知限制)
+- [附註](#附註)
+
+## 架構總覽
+
+```
+外部音源（Colorlight i5 引腳）
+  e2 mclk 22.4 MHz ──┬─ passthrough → n18
+  b1 bclk  2.9 MHz ──┼─ passthrough → k20
+  d2 lrck  44.1 kHz ─┼─ passthrough → g20
+  a3 data           ─┴─ passthrough → l20
+       │（同一組外部 I2S 也餵音訊路徑）
+       ▼
+i2s_rx（bclk 域）→ fifo_async（BRAM 1024×16，bclk → core_clk）
+       → spdif_tx（core_clk 域：BMC 編碼 + 音量）→ d20_ioff（IOLOGIC）→ d20
+
+觀測（與音訊路徑隔離）：
+spdif_debug（全在 e2 域）→ jtag_debug（JTAGG hard primitive）→ host/ 腳本
+```
+
+三個時脈域，各自有獨立的 POR 計數器：
+
+| 時脈 | 來源 | 頻率 | 用途 |
+| --- | --- | --- | --- |
+| `e2` | 外部 mclk | 22.4 MHz | passthrough、全部觀測邏輯 |
+| `bclk` | 外部 b1 | 2.9 MHz（64·Fs） | `i2s_rx` 採樣、FIFO 寫入端 |
+| `core_clk` | e2 ÷ `CORE_CLK_DIV`（=4） | 5.6 MHz（128·Fs） | FIFO 讀取端、`spdif_tx`、d20 輸出 retime |
+
+關鍵設計約定：
+
+- **不是 sample rate conversion**：FIFO 讀寫率必須長期相等才不漂移，
+  靠 `wr_drop` / `rd_und` 飽和計數器監測（JTAG ch1）。
+- FIFO 空時 `spdif_tx` **重複上一個樣本**而非停線——停線會丟 S/PDIF
+  framing、聽起來是 click；重複樣本不會。
+- `d20` 在 PIO 端 IOLOGIC retime（`syn_useioff` 只是 hint，以 build log
+  的 `IOLOGIC component d20_ioff...` 為準）。**IOFF 的 Q 不可回饋
+  fabric**，否則 nextpnr packing 失敗，故觀測訊號取自 IOFF 之前的 net。
+- `core_clk` 由 fabric 除頻產生，刻意不用 PLL：PLL 會改變相位，
+  可能讓 I2S 取樣錯位。
+
 ## 目錄結構
 
 | 目錄 | 內容 |
@@ -16,30 +64,47 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 
 ## 檔案
 
+### rtl/（音訊路徑）
+
 | 檔案 | 用途 |
 | --- | --- |
-| `rtl/spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24`；16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
-| `rtl/i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
-| `tb/i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
-| `tb/tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
-| `tb/bmc_check.v` | test-only 共用 BMC decoder/checker；`tb.v` / `replay_tb.v` 用 1x，crosscheck 用 4x oversampling，不復用 DUT 編碼邏輯 |
-| `tb/tb.v` | self-checking testbench：接 `bmc_check`，檢查 preamble / audio / parity / V/U |
-| `rtl/top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
-| `pins_i5.lpf` | i5 腳位約束（輸入下拉、輸出 LVCMOS33） |
-| `rtl/i2s_rx.v` / `rtl/fifo_async.v` / `rtl/i2s_spdif_fifo.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
-| `rtl/spdif_debug.v` | 所有 observation 集中於此：K18/d20 解碼、payload 比對、interval monitor、channel packing |
-| `rtl/sync_2ff.v` | 跨 clock domain 的兩級同步器 |
-| `rtl/jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port |
-| `rtl/spdif_rx_probe.v` | 獨立 BMC 接收解碼器（K18 / d20，debug/reference 用） |
-| `tb/tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
-| `tb/rx_probe_tb.v` | `spdif_rx_probe` 的仿真 testbench（200/200 sample） |
-| `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
-| `host/jtag_jitter_read.py` | 舊名入口（--mode interval → jtag_watch 實作） |
-| `Makefile` | 仿真、IP synth、板級 build / flash / sram |
-| `tb/sine_tb.v` | 早期正弦測試（Makefile 未使用，保留供參考） |
+| `spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24`；16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
+| `i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
+| `i2s_rx.v` / `fifo_async.v` / `i2s_spdif_fifo.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
+| `top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
 
-> 檔案更名：`top_i2s_test.v` → `top_i2s_spdif.v`、
-> `pins_i2s_test.lpf` → `pins_i5.lpf`。舊的 `test-*` Makefile targets 保留為別名。
+### rtl/（觀測，不影響音訊）
+
+| 檔案 | 用途 |
+| --- | --- |
+| `spdif_debug.v` | 所有 observation 集中於此：K18/d20 解碼、payload 比對、interval monitor、channel packing |
+| `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（K18 / d20，debug/reference 用） |
+| `jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port |
+| `sync_2ff.v` | 跨 clock domain 的兩級同步器 |
+| `jitter_mon.v` | d20 / b1 edge-interval 統計 |
+
+### tb/
+
+| 檔案 | 用途 |
+| --- | --- |
+| `bmc_check.v` | test-only 共用 BMC decoder/checker；`tb.v` / `replay_tb.v` 用 1x，crosscheck 用 4x oversampling，不復用 DUT 編碼邏輯 |
+| `i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
+| `tb.v` | self-checking testbench：接 `bmc_check`，檢查 preamble / audio / parity / V/U |
+| `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
+| `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
+| `tb_jitter_mon.v` / `rx_probe_tb.v` | `jitter_mon` / `spdif_rx_probe` 的仿真 testbench |
+| `replay_tb.v` | 文字檔回放 I2S frame + VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
+| `tb_spdif_tx.v` / `tb_i2s_rx.v` / `tb_fifo_async.v` / `sine_tb.v` | 單元 testbench（手動 iverilog 編譯，Makefile 未整合；`sine_tb` 早期測試，保留供參考） |
+
+### host/ 與根目錄
+
+| 檔案 | 用途 |
+| --- | --- |
+| `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
+| `host/jtag_jitter_read.py` 等舊名 | 薄殼 wrapper（--mode interval → jtag_watch 實作） |
+| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯 |
+| `Makefile` | 仿真、IP synth、板級 build / flash / sram |
+| `pins_i5.lpf` | i5 腳位約束（輸入下拉、輸出 LVCMOS33） |
 
 ## IP 介面與時序假設
 
@@ -82,6 +147,7 @@ slot 算 C bit 的差異，不影響音訊取樣。`make -B sim_crosscheck` 用�
 時，BMC / preamble / audio 都正確、FPGA 端獨立解碼也 lock=1，但 DAC 沒聲音。
 
 來源：
+
 - IEC 60958-1:2021 preamble table（**已證實**）：
   https://cdn.standards.iteh.ai/samples/101994/f39cdfb50ebe4cb69ad91e0384bb90c0/IEC-60958-1-2021.pdf
 - ST AN5073（**已證實**）：
@@ -111,7 +177,7 @@ I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
 `AUDIO_WIDTH = 16` + `I2S_DELAY = 1`：標準 I2S 在 LRCK edge 後延遲一個 BCLK
 才出現 MSB，取該 channel slot 的前 16 個資料 bit；S/PDIF slot 8–11 與 AUX 補 0。
 `CORE_CLK_DIV = 4`：core clk = MCLK/4 ≈ 5.6 MHz = 128 × Fs，符合 IP 需求。
-若 MCLK 不是 512 × Fs，修改 `top_i2s_spdif.v` 的 `CORE_CLK_DIV`（1 / 2 / 4）。
+若 MCLK 不是 512 × Fs，修改 `rtl/top_i2s_spdif.v` 的 `CORE_CLK_DIV`（1 / 2 / 4）。
 
 > 曾有 `b1` / `d2` 對調的錯誤，導致 `lr_edge` 每週期成立、`d20` 變成
 > 0x5555/0xAAAA 交替波形；現已修正。
@@ -120,16 +186,20 @@ I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
 
 ```sh
 cd i2s_spdif
-make sim          # IP 仿真，16/24-bit × I2S_DELAY=0/1
+make sim            # IP 仿真，16/24-bit × I2S_DELAY=0/1
 make sim_crosscheck # 原始 golden encoder vs 共用 spdif_tx（逐 bit 比對）
-make sim_debug    # spdif_debug 仿真（channel packing + payload 比對）
-make sim_jitter   # jitter_mon 仿真
-make synth        # IP synthesizability check
-make build        # 產生 top_i2s_spdif.bit
-make flash        # 寫入 SPI flash 並讀回驗證
-make sram         # 只載入 SRAM（重開機即消失）
-make clean        # 清除產生檔
+make sim_debug      # spdif_debug 仿真（channel packing + payload 比對）
+make sim_jitter     # jitter_mon 仿真
+make replay         # 文字檔回放 + VCD（見下節）
+make synth          # IP synthesizability check
+make build          # 產生 out/top_i2s_spdif.bit
+make flash          # 寫入 SPI flash 並讀回驗證
+make sram           # 只載入 SRAM（重開機即消失）
+make clean          # 清除產生檔（整個 out/）
 ```
+
+改 RTL / LPF 後用 `make -B` 重跑，避免吃到舊 cache；每次 P&R 變更把 log
+留檔，確認 clock promoting / IOLOGIC / critical path 三項再燒錄。
 
 燒錄使用 `openFPGALoader -c dirtyJtag --freq=6000000`；板載 flash 為
 GigaDevice GD25Q16C（16 Mb）。
@@ -141,13 +211,13 @@ commit hash 只記錄 bitstream 來源，不代表目前 HEAD；若要回復到�
 
 ## JTAG debug
 
-`jtag_debug.v` 使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO。
-所有 observation 集中在 `spdif_debug.v`，跨域欄位先經 `sync_2ff` 同步到
+`rtl/jtag_debug.v` 使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO。
+所有 observation 集中在 `rtl/spdif_debug.v`，跨域欄位先經 `sync_2ff` 同步到
 `e2` 才打包，因此一個 32-bit channel 不會混到不同取樣時刻的欄位。
 ER2 的 8-bit bit counter 修正後，`select_channel()` 可穩定選到 ch0–ch7；
 ch0 仍是 TAP reset 後的 ER1 預設頻道。
 
-最常用的讀取（ch0 不必選 channel）：
+最常用的讀取（ch0 不必選 channel；`dirtyjtag` 模組在 `../looptest/`）：
 
 ```sh
 python3 -c "
@@ -179,7 +249,7 @@ for _ in range(12):
 K18 只當外部時序 reference，不要求與 d20 audio 逐位元相等。
 ER2 讀值可用 `e.select_channel(n)` 驗證 readback 後再 `e.read_er1()`。
 
-長時間監控邏輯集中在 `jtag_watch.py`，舊腳本只剩薄殼 wrapper：
+長時間監控邏輯集中在 `host/jtag_watch.py`，舊腳本只剩薄殼 wrapper：
 
 ```sh
 python3 host/jtag_watch.py --mode payload  --seconds 60 --log /tmp/payload.log
@@ -195,7 +265,7 @@ ER2 readback 並在 TAP/USB reset 重連後回傳新的 JTAG 物件。
 
 ## Replay TB + VCD（I2S debug 建議入口）
 
-`replay_tb.v` 把 I2S audio frame 從文字檔回放進 `i2s_to_spdif.v`，用與
+`tb/replay_tb.v` 把 I2S audio frame 從文字檔回放進 `i2s_to_spdif.v`，用與
 `tb.v` 相同的獨立 BMC decoder 比對 audio，並把刺激訊號與整個 DUT hierarchy
 dump 到 `out/replay.vcd`（可用 `+vcd=` 覆寫）。不用改 RTL、不用重新
 build bitstream，適合在 sim 裡看事件前後任意 internal signal。
@@ -223,7 +293,7 @@ make -B replay REPLAY_DEF='-DAUDIO_WIDTH=24 -DI2S_DELAY=0 -DNUM_FRAMES=200'
 
 | plusarg | 意義 |
 | --- | --- |
-| `+vectors=<file>` | 向量檔；沒給则用內建 pattern |
+| `+vectors=<file>` | 向量檔；沒給則用內建 pattern |
 | `+frames=N` | frame 數（default 200） |
 | `+trigger=error\|frame\|none` | 觸發來源（default `error`） |
 | `+trigger_frame=N` | `trigger=frame` 的 frame index |
@@ -272,7 +342,7 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
 
 1. `I2S_DELAY=1`：DSPi `i2s_input.pio` 證實標準 I2S 在 LRCK edge 後一個
    BCLK 才是 MSB；`I2S_DELAY=0` 會讓取樣錯位。
-2. Channel status：V/U/C 全 0 時 BMC 波形本身可被独立解碼器 lock，但 DAC
+2. Channel status：V/U/C 全 0 時 BMC 波形本身可被獨立解碼器 lock，但 DAC
    沒聲音；改成 DSPi 的 `byte0=0x04 / byte4=0x0B` 後正常。
 
 ## 已知限制
@@ -283,9 +353,13 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
   只觀察 BMC lock 與取樣振幅是否同量級。
 - `d20_mismatch` 只在 decoder lock 後計數；lock 前的假 preamble 不會污染
   saturating counter，因此 reset 後的絕對值可直接判定。
+- 單元 testbench（`tb_spdif_tx` / `tb_i2s_rx` / `tb_fifo_async`）尚未整合
+  進 Makefile，需手動 `iverilog` 編譯。
 
-## 還原方式
+## 附註
 
-此目錄是獨立新增，未修改 `looptest/` 或 `breathled/`。
-板上的 flash 可隨時用 `make flash` 重建；若要回復到更名前的狀態，
-把 `top_i2s_spdif.v` / `pins_i5.lpf` 改回舊名，並執行 `make test-flash`（別名）。
+- 檔案更名歷史：`top_i2s_test.v` → `top_i2s_spdif.v`、
+  `pins_i2s_test.lpf` → `pins_i5.lpf`。舊的 `test-*` Makefile targets
+  保留為別名（`test-synth` / `test-pnr` / `test-bit` / `test-flash` / `test-sram`）。
+- 還原方式：此目錄是獨立新增，未修改 `looptest/` 或 `breathled/`。
+  板上的 flash 可隨時用 `make flash` 重建。
