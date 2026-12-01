@@ -8,7 +8,7 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 
 | 檔案 | 用途 |
 | --- | --- |
-| `spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24` |
+| `spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24`；16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
 | `i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
 | `i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
 | `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
@@ -122,11 +122,10 @@ make clean        # 清除產生檔
 燒錄使用 `openFPGALoader -c dirtyJtag --freq=6000000`；板載 flash 為
 GigaDevice GD25Q16C（16 Mb）。
 
-目前板上狀態（2026-12-01）：flash 與 SRAM 都是 encoder 統一後的 bitstream
-（`5323f91` 起的 RTL；之後的 commit 只動 testbench / 文件 / Makefile / Python，
-RTL 沒變），`make flash` 已 verify 通過。此處的 commit hash 只記錄 bitstream
-來源，不代表目前 HEAD；若要回復到更早的 `e2b68f9`，checkout 後重新
-`make -B build && make flash`。
+目前板上狀態（2026-12-01）：flash 與 SRAM 都是 encoder 統一、且 16-bit gain
+已加一級 `sample_gain_r` 的 bitstream，`make flash` 已 verify 通過。此處的
+commit hash 只記錄 bitstream 來源，不代表目前 HEAD；若要回復到更早的
+`e2b68f9`，checkout 後重新 `make -B build && make flash`。
 
 ## JTAG debug
 
@@ -235,12 +234,14 @@ make synth    -> Found and reported 0 problems
 make -B sim_debug -> RESULT: PASS d20_got=80 mismatch=20 k_total=80
                      (lock 前 false preamble 不計數；注入錯誤 expected payload
                       後 mismatch 正確遞增)
-make -B build -> IOLOGIC d20_ioff / core_clk global / critical path 仍是
-                BRAM -> volume LUT (42.00/44.02 MHz @ 12 MHz，PASS；同構 critical path)
-make sram     -> ch0=A5000000 ch1=5A000000 ch2=C24C0000 ch3=C3880000
-                ch4=C4000000 ch6=5A5A5A5A ch7=A5A5A5A5 (channel layout 不變)
+make -B build -> IOLOGIC d20_ioff / core_clk global；core_clk fmax
+                70.73/70.08 MHz @ 12 MHz（原 42.00/44.02），critical path
+                變成 sample_gain_r -> gain -> sf_data_tx (14.27 ns)
+make sram     -> ch0/ch1/ch2/ch5/ch6/ch7 不變；ch3/ch4 的 b1 interval 偶發
+                1 次 5~7 e2 cycle glitch（新舊 bitstream 都出現過，屬啟動
+                一次性事件；d20_mismatch / unlock / rd_und 全為 0）
 make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
-                 （encoder 統一的 bitstream；曾遇 TDO stuck，重插電源後成功）
+                 （含 sample_gain_r pipeline；曾遇 TDO stuck，重插電源後成功）
 make -B replay -> RESULT: PASS - frames=200 subframes=400 (內建 pattern)
 replay +trigger=frame +trigger_frame=4 +post=2
               -> TRIGGER t=104736000 frame=4；RESULT: PASS subframes=12；

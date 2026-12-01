@@ -55,9 +55,22 @@ module spdif_tx #(
         assign aux     = tx_sample[3:0];
         assign dbg_out_clip = 32'd0;   // no gain stage, no clipping
     end else begin : g16
+        // Break the BRAM-output -> gain -> clip combinational chain. The sample
+        // is stable for the whole subframe (FIFO rd_data changes only on
+        // sample_pop at start_tx; the IP wrapper hands off a register), so
+        // capturing it at start_tx is timing-equivalent but removes the BRAM
+        // clk-to-q and the tx_sample mux from the critical path.
+        reg signed [15:0] sample_gain_r = 16'sd0;
+        always @(posedge clk) begin
+            if (!reset_n)
+                sample_gain_r <= 16'sd0;
+            else if (start_tx)
+                sample_gain_r <= tx_sample;
+        end
+
         // LEEDH-style wide accumulator + rounding + saturation.
         // Not proprietary LEEDH; still output 16-bit S/PDIF, so not bit-perfect.
-        wire signed [15:0] sample_s16 = tx_sample[15:0];
+        wire signed [15:0] sample_s16 = sample_gain_r;
         wire signed [31:0] scaled_wide =
             (sample_s16 * VOLUME_GAIN_Q8) + 32'sd128;
         wire signed [31:0] scaled_shift = scaled_wide >>> 8;
