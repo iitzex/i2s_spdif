@@ -124,9 +124,9 @@ GigaDevice GD25Q16C（16 Mb）。
 
 目前板上狀態（2026-12-01）：flash 與 SRAM 都是 encoder 統一後的 bitstream
 （`5323f91` 起的 RTL；之後的 commit 只動 testbench / 文件 / Makefile / Python，
-RTL 沒變），`make flash` 已 verify 通過。下面驗證證據中的 commit hash 只記錄
-當時的建置來源，不代表目前 HEAD；若要回復到更早的 `e2b68f9`，checkout 後
-重新 `make -B build && make flash`。
+RTL 沒變），`make flash` 已 verify 通過。此處的 commit hash 只記錄 bitstream
+來源，不代表目前 HEAD；若要回復到更早的 `e2b68f9`，checkout 後重新
+`make -B build && make flash`。
 
 ## JTAG debug
 
