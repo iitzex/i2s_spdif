@@ -165,6 +165,20 @@ for _ in range(12):
 K18 只當外部時序 reference，不要求與 d20 audio 逐位元相等。
 ER2 讀值可用 `e.select_channel(n)` 驗證 readback 後再 `e.read_er1()`。
 
+長時間監控邏輯集中在 `jtag_watch.py`，舊腳本只剩薄殼 wrapper：
+
+```sh
+python3 jtag_watch.py --mode payload  --seconds 60 --log /tmp/payload.log
+python3 jtag_watch.py --mode anomaly  --seconds 60 --log /tmp/anomaly.log
+python3 jtag_payload_hunt.py --seconds 60   # 等價 --mode payload
+python3 jtag_anomaly_hunt.py --seconds 60   # 等價 --mode anomaly
+```
+
+`payload` 模式讀 ch0/ch1/ch4 並給 `CLEAN/ANOMALY` 總結；`anomaly` 模式直接讀
+ER1 預設 ch0（不碰不穩定的 ER2 mux），記錄相對 baseline 的變化與 heartbeat。
+兩者共用 ch0 decoder、JTAG 連線與時間格式；`payload` 的 `select()` 會驗證
+ER2 readback 並在 TAP/USB reset 重連後回傳新的 JTAG 物件。
+
 ## Replay TB + VCD（I2S debug 建議入口）
 
 `replay_tb.v` 把 I2S audio frame 從文字檔回放進 `i2s_to_spdif.v`，用與

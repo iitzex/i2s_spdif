@@ -40,55 +40,38 @@ LOADER_FLAGS = -c dirtyJtag --freq=6000000
 all: sim
 
 # ---- IP core simulation / synthesis ----------------------------------------
+# One compile rule per family; width/delay defines live in the variables below.
+SIM_BINS = tb16 tb24 tb16d tb24d
+CROSS_BINS = tbcross16 tbcross24 tbcross16d tbcross24d
+
+DEFS_16  = -DAUDIO_WIDTH=16
+DEFS_24  = -DAUDIO_WIDTH=24
+DEFS_16d = -DAUDIO_WIDTH=16 -DI2S_DELAY=1
+DEFS_24d = -DAUDIO_WIDTH=24 -DI2S_DELAY=1
+
+CROSS_DEFS_16  = -DAUDIO_WIDTH=16 -DI2S_DELAY=0
+CROSS_DEFS_24  = -DAUDIO_WIDTH=24 -DI2S_DELAY=0
+CROSS_DEFS_16d = -DAUDIO_WIDTH=16 -DI2S_DELAY=1
+CROSS_DEFS_24d = -DAUDIO_WIDTH=24 -DI2S_DELAY=1
 
 sim: sim16 sim24 sim16d sim24d
 	@echo "ALL SIMS PASS (16/24-bit, delay=0 and delay=1)"
 
-sim16: tb16
-	$(VVP) ./tb16
+sim16 sim24 sim16d sim24d: sim%: tb%
+	$(VVP) ./tb$*
 
-sim24: tb24
-	$(VVP) ./tb24
-
-sim16d: tb16d
-	$(VVP) ./tb16d
-
-sim24d: tb24d
-	$(VVP) ./tb24d
-
-# ---- encoder cross-check: i2s_to_spdif (golden) vs spdif_tx -----------------
+# ---- encoder cross-check: original golden vs spdif_tx -----------------------
 CROSS_TB = tb_spdif_crosscheck.v
+CROSS_SRC = $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
 
 sim_crosscheck: cross16 cross24 cross16d cross24d
 	@echo "ALL CROSSCHECKS PASS (16/24-bit, delay=0 and delay=1)"
 
-cross16: tbcross16
-	$(VVP) ./tbcross16
+cross16 cross24 cross16d cross24d: cross%: tbcross%
+	$(VVP) ./tbcross$*
 
-cross24: tbcross24
-	$(VVP) ./tbcross24
-
-cross16d: tbcross16d
-	$(VVP) ./tbcross16d
-
-cross24d: tbcross24d
-	$(VVP) ./tbcross24d
-
-tbcross16: $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
-	$(IVERILOG) -g2012 -DAUDIO_WIDTH=16 -DNUM_FRAMES=100 -DI2S_DELAY=0 \
-		-o $@ $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
-
-tbcross24: $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
-	$(IVERILOG) -g2012 -DAUDIO_WIDTH=24 -DNUM_FRAMES=100 -DI2S_DELAY=0 \
-		-o $@ $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
-
-tbcross16d: $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
-	$(IVERILOG) -g2012 -DAUDIO_WIDTH=16 -DNUM_FRAMES=100 -DI2S_DELAY=1 \
-		-o $@ $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
-
-tbcross24d: $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
-	$(IVERILOG) -g2012 -DAUDIO_WIDTH=24 -DNUM_FRAMES=100 -DI2S_DELAY=1 \
-		-o $@ $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+tbcross16 tbcross24 tbcross16d tbcross24d: tbcross%: $(CROSS_SRC)
+	$(IVERILOG) -g2012 -DNUM_FRAMES=100 $(CROSS_DEFS_$*) -o $@ $(CROSS_SRC)
 
 # ---- board debug block self-check ------------------------------------------
 DEBUG_TB  = tb_spdif_debug.v
@@ -112,17 +95,8 @@ sim_jitter: $(JITTER_BIN)
 $(JITTER_BIN): $(JITTER_TB) jitter_mon.v
 	$(IVERILOG) -g2012 -DSIM -o $@ $(JITTER_TB) jitter_mon.v
 
-tb16: $(TB) $(RTL_CORE)
-	$(IVERILOG) -g2012 -DAUDIO_WIDTH=16 -DNUM_FRAMES=200 -DSIM -o $@ $(TB) $(RTL_CORE)
-
-tb24: $(TB) $(RTL_CORE)
-	$(IVERILOG) -g2012 -DAUDIO_WIDTH=24 -DNUM_FRAMES=200 -DSIM -o $@ $(TB) $(RTL_CORE)
-
-tb16d: $(TB) $(RTL_CORE)
-	$(IVERILOG) -g2012 -DAUDIO_WIDTH=16 -DI2S_DELAY=1 -DNUM_FRAMES=200 -DSIM -o $@ $(TB) $(RTL_CORE)
-
-tb24d: $(TB) $(RTL_CORE)
-	$(IVERILOG) -g2012 -DAUDIO_WIDTH=24 -DI2S_DELAY=1 -DNUM_FRAMES=200 -DSIM -o $@ $(TB) $(RTL_CORE)
+$(SIM_BINS): tb%: $(TB) $(RTL_CORE)
+	$(IVERILOG) -g2012 -DSIM -DNUM_FRAMES=200 $(DEFS_$*) -o $@ $(TB) $(RTL_CORE)
 
 # ---- Replay + VCD debug harness -------------------------------------------
 # Examples:
@@ -175,7 +149,7 @@ test-flash: flash
 test-sram: sram
 
 clean:
-	rm -f tb16 tb24 tb16d tb24d tbcross16 tbcross24 tbcross16d tbcross24d \
+	rm -f $(SIM_BINS) $(CROSS_BINS) \
 		$(JITTER_BIN) $(DEBUG_BIN) $(REPLAY_BIN) *.vcd replay_trigger.txt
 	rm -f $(JSON) $(CFG) $(BIT)
 
