@@ -1,17 +1,25 @@
-// S/PDIF transmitter for independent core_clk domain.
-// Pops one 16-bit sample per subframe when sample_valid is high.
+// S/PDIF IEC 60958 consumer transmitter: the single BMC encoder used by both
+// the board path and the I2S IP wrapper.
+//
+// Pops one parallel sample per subframe when sample_valid is high. A 16-bit
+// sample is scaled by VOLUME_GAIN_Q8 (256 = bit-transparent); a 24-bit sample
+// bypasses gain and carries its low nibble in the AUX slot.
 // Self-contained 64-half-cell subframe scheduling (128 clk per subframe).
 module spdif_tx #(
-    parameter VOLUME_GAIN_Q8 = 256   // 256=100%; 230=~90%; 205=80%
+    parameter AUDIO_WIDTH    = 16,
+    parameter VOLUME_GAIN_Q8 = 256,  // 256=100%; 230=~90%; 205=80%
+    // Board path keeps 0. The I2S IP wrapper hands off one slot earlier on
+    // right subframes; mode 1 reproduces that original bitstream exactly.
+    parameter integer C_FRAME_MODE = 0
 )(
-    input  wire        clk,
-    input  wire        reset_n,
-    input  wire        sample_valid,
-    input  wire [15:0] sample_in,
-    output wire        sample_pop,
-    output reg         spdif_out,
-    output wire [31:0] dbg_out_clip,
-    output wire [15:0] dbg_packed_sample  // observation only: packed 16-bit payload
+    input  wire [AUDIO_WIDTH-1:0] sample_in,
+    input  wire             sample_valid,
+    input  wire             clk,
+    input  wire             reset_n,
+    output wire             sample_pop,
+    output reg              spdif_out,
+    output wire [31:0]      dbg_out_clip,
+    output wire [15:0]      dbg_packed_sample  // observation: packed 16-bit payload
 );
 
     localparam [2:0] PRE_Z = 3'd0;
@@ -31,30 +39,63 @@ module spdif_tx #(
     // Elastic behaviour: if the async FIFO runs dry, repeat the previous
     // sample instead of holding the BMC line. A held line loses S/PDIF
     // framing and is audible as a click; a repeated sample is not.
-    reg [15:0] last_sample = 16'd0;
+    reg [AUDIO_WIDTH-1:0] last_sample = {AUDIO_WIDTH{1'b0}};
     wire tx_valid = sample_valid || tx_active;
-    wire [15:0] tx_sample = sample_valid ? sample_in : last_sample;
+    wire [AUDIO_WIDTH-1:0] tx_sample = sample_valid ? sample_in : last_sample;
     wire start_tx = tx_valid && (half_cnt == 6'd0);
     assign sample_pop = sample_valid && (half_cnt == 6'd0);
 
-    // LEEDH-style wide accumulator + rounding + saturation.
-    // Not proprietary LEEDH; still output 16-bit S/PDIF, so not bit-perfect.
-    wire signed [15:0] sample_s16 = tx_sample;
-    wire signed [31:0] scaled_wide =
-        (sample_s16 * VOLUME_GAIN_Q8) + 32'sd128;
-    wire signed [31:0] scaled_shift = scaled_wide >>> 8;
-    wire signed [15:0] sample_scaled =
-        (scaled_shift > 32'sd32767)  ? 16'sd32767 :
-        (scaled_shift < -32'sd32768) ? -16'sd32768 :
-                                      scaled_shift[15:0];
+    // ---- payload packing (16-bit gain / 24-bit AUX) ------------------------
+    wire [19:0] audio20;   // subframe bits 23..4
+    wire [3:0]  aux;       // subframe bits 3..0
 
-    // 16-bit consumer S/PDIF payload. C bit placement matches i2s_to_spdif.
-    wire c_bit = (frame_cnt == 8'd2) || (frame_cnt == 8'd32) ||
-                 (frame_cnt == 8'd33) || (frame_cnt == 8'd35);
+    generate
+    if (AUDIO_WIDTH == 24) begin : g24
+        assign audio20 = tx_sample[23:4];
+        assign aux     = tx_sample[3:0];
+        assign dbg_out_clip = 32'd0;   // no gain stage, no clipping
+    end else begin : g16
+        // LEEDH-style wide accumulator + rounding + saturation.
+        // Not proprietary LEEDH; still output 16-bit S/PDIF, so not bit-perfect.
+        wire signed [15:0] sample_s16 = tx_sample[15:0];
+        wire signed [31:0] scaled_wide =
+            (sample_s16 * VOLUME_GAIN_Q8) + 32'sd128;
+        wire signed [31:0] scaled_shift = scaled_wide >>> 8;
+        wire signed [15:0] sample_scaled =
+            (scaled_shift > 32'sd32767)  ? 16'sd32767 :
+            (scaled_shift < -32'sd32768) ? -16'sd32768 :
+                                          scaled_shift[15:0];
 
-    wire [27:0] sf_base = {1'b0, c_bit, 2'b00, sample_scaled[15:0], 8'b0000};
+        assign audio20 = {sample_scaled[15:0], 4'b0};
+        assign aux     = 4'b0;
 
-    reg [31:0] out_clip = 32'd0;
+        // Count would-be full-scale output samples; gain<1 keeps this at 0.
+        reg [31:0] out_clip = 32'd0;
+        always @(posedge clk) begin
+            if (!reset_n)
+                out_clip <= 32'd0;
+            else if (reset_n && half_cnt == 6'd1 &&
+                     ((sample_scaled == 16'sd32767) ||
+                      (sample_scaled == -16'sd32768)))
+                out_clip <= out_clip + 32'd1;
+        end
+        assign dbg_out_clip = out_clip;
+    end
+    endgenerate
+
+    // 16-bit consumer S/PDIF payload. Mode 0 is the original board bitstream.
+    // Mode 1 shifts the right-subframe C bit by one frame to match the I2S IP
+    // wrapper, which computes sf_pending one BCLK slot before its TX handoff.
+    reg c_subframe_channel;
+    always @(posedge clk)
+        if (start_tx) c_subframe_channel <= channel;
+
+    wire [7:0] c_frame = (C_FRAME_MODE == 0) ? frame_cnt :
+                         (c_subframe_channel ? (frame_cnt - 8'd1) : frame_cnt);
+    wire c_bit = (c_frame == 8'd2) || (c_frame == 8'd32) ||
+                 (c_frame == 8'd33) || (c_frame == 8'd35);
+
+    wire [27:0] sf_base = {1'b0, c_bit, 2'b00, audio20, aux};
 
     wire [2:0] start_pre =
         (channel == 1'b1) ? PRE_Y :
@@ -83,18 +124,6 @@ module spdif_tx #(
                     (pre_pattern[3'd7 - half_cnt[2:0]] ^ pre_inv) :
                     (phase ? (line_state ^ data_bit) : ~line_state);
 
-    // Count would-be full-scale output samples; gain<1 should keep this at 0.
-    always @(posedge clk) begin
-        if (!reset_n)
-            out_clip <= 32'd0;
-        else if (reset_n && half_cnt == 6'd1 &&
-                 ((sample_scaled == 16'sd32767) || (sample_scaled == -16'sd32768)))
-            out_clip <= out_clip + 32'd1;
-    end
-    assign dbg_out_clip = out_clip;
-    // Slot 12..27 of the 28-bit payload: exactly what was BMC-encoded.
-    assign dbg_packed_sample = sf_data_tx[23:8];
-
     always @(posedge clk) begin
         if (!reset_n) begin
             half_cnt   <= 6'd0;
@@ -105,7 +134,7 @@ module spdif_tx #(
             frame_cnt  <= 8'd0;
             channel    <= 1'b0;
             tx_active  <= 1'b0;
-            last_sample <= 16'd0;
+            last_sample <= {AUDIO_WIDTH{1'b0}};
             spdif_out  <= 1'b0;
         end else if (start_tx) begin
             // First half-cell of preamble. rd_data from FIFO is valid next cycle.
@@ -143,5 +172,8 @@ module spdif_tx #(
                 half_cnt <= half_cnt + 6'd1;
         end
     end
+
+    // Slot 12..27 of the 28-bit payload: exactly what was BMC-encoded.
+    assign dbg_packed_sample = sf_data_tx[23:8];
 
 endmodule

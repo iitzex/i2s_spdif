@@ -3,6 +3,7 @@
 #
 # Usage:
 #   make sim          - Core self-checking simulation (16-bit + 24-bit)
+#   make sim_crosscheck - Golden i2s_to_spdif vs shared spdif_tx encoder
 #   make sim_debug    - Board debug block self-check (channel packing + CDC)
 #   make replay       - Replay I2S frames + VCD (REPLAY_ARGS=+vectors=...)
 #   make synth        - Yosys synthesizability check of the IP core
@@ -21,13 +22,13 @@ NEXTPNR  = nextpnr-ecp5
 ECPPACK  = ecppack
 LOADER   = openFPGALoader
 
-RTL_CORE = i2s_to_spdif.v
+RTL_CORE = i2s_to_spdif.v spdif_tx.v   # wrapper + single shared BMC encoder
 TB       = tb.v
 
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
 BOARD_SRC = $(RTL_CORE) spdif_rx_probe.v $(TOP).v jtag_debug.v \
-	fifo_async.v i2s_rx.v spdif_tx.v i2s_spdif_fifo.v jitter_mon.v \
+	fifo_async.v i2s_rx.v i2s_spdif_fifo.v jitter_mon.v \
 	sync_2ff.v spdif_debug.v
 
 JSON = $(TOP).json
@@ -54,6 +55,40 @@ sim16d: tb16d
 
 sim24d: tb24d
 	$(VVP) ./tb24d
+
+# ---- encoder cross-check: i2s_to_spdif (golden) vs spdif_tx -----------------
+CROSS_TB = tb_spdif_crosscheck.v
+
+sim_crosscheck: cross16 cross24 cross16d cross24d
+	@echo "ALL CROSSCHECKS PASS (16/24-bit, delay=0 and delay=1)"
+
+cross16: tbcross16
+	$(VVP) ./tbcross16
+
+cross24: tbcross24
+	$(VVP) ./tbcross24
+
+cross16d: tbcross16d
+	$(VVP) ./tbcross16d
+
+cross24d: tbcross24d
+	$(VVP) ./tbcross24d
+
+tbcross16: $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+	$(IVERILOG) -g2012 -DAUDIO_WIDTH=16 -DNUM_FRAMES=100 -DI2S_DELAY=0 \
+		-o $@ $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+
+tbcross24: $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+	$(IVERILOG) -g2012 -DAUDIO_WIDTH=24 -DNUM_FRAMES=100 -DI2S_DELAY=0 \
+		-o $@ $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+
+tbcross16d: $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+	$(IVERILOG) -g2012 -DAUDIO_WIDTH=16 -DNUM_FRAMES=100 -DI2S_DELAY=1 \
+		-o $@ $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+
+tbcross24d: $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+	$(IVERILOG) -g2012 -DAUDIO_WIDTH=24 -DNUM_FRAMES=100 -DI2S_DELAY=1 \
+		-o $@ $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
 
 # ---- board debug block self-check ------------------------------------------
 DEBUG_TB  = tb_spdif_debug.v
@@ -140,8 +175,9 @@ test-flash: flash
 test-sram: sram
 
 clean:
-	rm -f tb16 tb24 tb16d tb24d $(JITTER_BIN) $(DEBUG_BIN) $(REPLAY_BIN) *.vcd replay_trigger.txt
+	rm -f tb16 tb24 tb16d tb24d tbcross16 tbcross24 tbcross16d tbcross24d \
+		$(JITTER_BIN) $(DEBUG_BIN) $(REPLAY_BIN) *.vcd replay_trigger.txt
 	rm -f $(JSON) $(CFG) $(BIT)
 
-.PHONY: all sim sim16 sim24 sim16d sim24d sim_debug sim_jitter replay synth synth-board pnr build flash sram \
+.PHONY: all sim sim16 sim24 sim16d sim24d sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter replay synth synth-board pnr build flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean

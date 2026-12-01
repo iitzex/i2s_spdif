@@ -8,11 +8,14 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 
 | 檔案 | 用途 |
 | --- | --- |
-| `i2s_to_spdif.v` | 轉換 IP，`AUDIO_WIDTH = 16 / 24`、`I2S_DELAY = 0 / 1`（板級用 16 + delay 1） |
+| `spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24` |
+| `i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
+| `i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
+| `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
 | `tb.v` | self-checking testbench：獨立 BMC 解碼器，不復用 DUT 編碼邏輯 |
 | `top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
 | `pins_i5.lpf` | i5 腳位約束（輸入下拉、輸出 LVCMOS33） |
-| `i2s_rx.v` / `fifo_async.v` / `i2s_spdif_fifo.v` / `spdif_tx.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
+| `i2s_rx.v` / `fifo_async.v` / `i2s_spdif_fifo.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
 | `spdif_debug.v` | 所有 observation 集中於此：K18/d20 解碼、payload 比對、interval monitor、channel packing |
 | `sync_2ff.v` | 跨 clock domain 的兩級同步器 |
 | `jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port |
@@ -38,6 +41,14 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 
 輸出延遲：取樣在 current channel slot 完成，於下一個 LRCK edge 送出，
 latency = 半個 audio frame（一個 channel slot）。
+
+### 單一 BMC encoder
+
+`spdif_tx.v` 是唯一編碼器：板級用 `VOLUME_GAIN_Q8=230`、`C_FRAME_MODE=0`
+（`DRIVE=4/SLOW` 的 d20 輸出），IP wrapper 用 `256` / `C_FRAME_MODE=1`
+重現原始 bitstream。`C_FRAME_MODE=1` 只補 golden 在 right subframe 早一個
+slot 算 C bit 的差異，不影響音訊取樣。`make -B sim_crosscheck` 用原始
+`i2s_to_spdif_golden.v` 與共用 encoder 逐一比對 16/24-bit × delay 0/1。
 
 ### S/PDIF 編碼（已證實）
 
@@ -197,12 +208,13 @@ make -B replay REPLAY_DEF='-DAUDIO_WIDTH=24 -DI2S_DELAY=0 -DNUM_FRAMES=200'
 ```
 make -B sim   -> RESULT: PASS x4 (16/24-bit × delay=0/1)
                   ALL SIMS PASS (16/24-bit, delay=0 and delay=1)
+make -B sim_crosscheck -> PASS x4 (golden vs shared encoder, 192 subframes)
 make synth    -> Found and reported 0 problems
 make -B sim_debug -> RESULT: PASS d20_got=80 mismatch=20 k_total=80
                      (lock 前 false preamble 不計數；注入錯誤 expected payload
                       後 mismatch 正確遞增)
 make -B build -> IOLOGIC d20_ioff / core_clk global / critical path 仍是
-                BRAM -> volume LUT (43.95 MHz @ 12 MHz，PASS)
+                BRAM -> volume LUT (42.00/44.02 MHz @ 12 MHz，PASS；同構 critical path)
 make sram     -> ch0=A5000000 ch1=5A000000 ch2=C24C0000 ch3=C3880000
                 ch4=C4000000 ch6=5A5A5A5A ch7=A5A5A5A5 (channel layout 不變)
 make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
