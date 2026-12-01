@@ -121,9 +121,10 @@ make clean        # 清除產生檔
 燒錄使用 `openFPGALoader -c dirtyJtag --freq=6000000`；板載 flash 為
 GigaDevice GD25Q16C（16 Mb）。
 
-目前板上狀態（2026-12-01）：程式與 flash 都是 `5323f91`（encoder 統一），
-`make flash` 已 verify 通過；SRAM 亦是同一包。上一次燒錄前的版本是
-`e2b68f9`，若要回復需 checkout `e2b68f9` 後重新 `make -B build && make flash`。
+目前板上狀態（2026-12-01）：git HEAD 是 `eb7ad91`，flash 已重新寫入並 verify
+通過。`5323f91` 之後的 commit 只動 testbench / 文件 / Makefile / Python，RTL
+沒變，所以 flash 內的 bitstream 內容等同 `5323f91`（encoder 統一）；SRAM 亦
+是同一包。若要回復到更早的 `e2b68f9`，checkout 後重新 `make -B build && make flash`。
 
 ## JTAG debug
 
@@ -237,7 +238,8 @@ make -B build -> IOLOGIC d20_ioff / core_clk global / critical path 仍是
 make sram     -> ch0=A5000000 ch1=5A000000 ch2=C24C0000 ch3=C3880000
                 ch4=C4000000 ch6=5A5A5A5A ch7=A5A5A5A5 (channel layout 不變)
 make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
-                 （5323f91 已寫入並 verify；首次遇到 TDO stuck，重插電源後成功）
+                 （encoder 統一的 bitstream；最近一次在 eb7ad91 重新寫入並 verify，
+                   更早一次曾遇 TDO stuck，重插電源後成功）
 make -B replay -> RESULT: PASS - frames=200 subframes=400 (內建 pattern)
 replay +vectors=audio10.hex +trigger=frame +trigger_frame=4 +post=2
               -> TRIGGER t=104655000 frame=4；RESULT: PASS；replay_trigger.txt 寫入
