@@ -183,13 +183,17 @@ module tb_spdif_crosscheck;
     wire [2:0]  gold_pre, cand_pre;
     wire        gold_valid, cand_valid_sub;
 
-    bmc_mon u_mon_gold (
+    bmc_check #(.OVERSAMPLE(1)) u_mon_gold (
         .clk(rx_clk), .reset_n(reset_n), .din(gold_out),
-        .sf(gold_sf), .pre(gold_pre), .valid(gold_valid)
+        .sf(gold_sf), .pre(gold_pre), .valid(gold_valid),
+        .pre_start(), .half(), .err_first_data(), .err_boundary(),
+        .err_parity(), .err_vu()
     );
-    bmc_mon u_mon_cand (
+    bmc_check #(.OVERSAMPLE(1)) u_mon_cand (
         .clk(rx_clk), .reset_n(reset_n), .din(cand_out),
-        .sf(cand_sf), .pre(cand_pre), .valid(cand_valid_sub)
+        .sf(cand_sf), .pre(cand_pre), .valid(cand_valid_sub),
+        .pre_start(), .half(), .err_first_data(), .err_boundary(),
+        .err_parity(), .err_vu()
     );
 
     reg [27:0] gold_sfs[0:2047];
@@ -249,79 +253,3 @@ module tb_spdif_crosscheck;
 
 endmodule
 
-// Independent BMC monitor: recovers the full 28-bit subframe and preamble.
-module bmc_mon (
-    input  wire       clk,
-    input  wire       reset_n,
-    input  wire       din,
-    output reg  [27:0] sf,
-    output reg  [2:0]  pre,
-    output reg        valid
-);
-    reg s0 = 1'b0, s1 = 1'b0, prev = 1'b0;
-    reg [3:0] cyc = 4'd0;
-    always @(posedge clk) begin
-        s0 <= din;
-        s1 <= s0;
-        prev <= s1;
-        if (s1 ^ prev) cyc <= 4'd1;
-        else if (cyc < 4'd15) cyc <= cyc + 4'd1;
-    end
-    wire sample_en = (cyc[1:0] == 2'b10);
-
-    reg [8:0] hsr = 9'd0;
-    always @(posedge clk)
-        if (sample_en) hsr <= {hsr[7:0], s1};
-
-    wire [7:0] pat = hsr[7:0];
-    wire into_pre = (hsr[8] !== hsr[7]);
-    wire is_z = (pat == 8'b11101000) || (pat == 8'b00010111);
-    wire is_x = (pat == 8'b11100010) || (pat == 8'b00011101);
-    wire is_y = (pat == 8'b11100100) || (pat == 8'b00011011);
-    wire pre_det = into_pre && (is_z || is_x || is_y);
-
-    reg dec_active = 1'b0;
-    reg [6:0] dec_half = 7'd0;
-    reg dec_state = 1'b0;
-    reg [27:0] dec_sf = 28'd0;
-    reg [2:0] dec_pre = 3'd0;
-    integer bit_idx;
-
-    always @(posedge clk) begin
-        valid <= 1'b0;
-        if (!reset_n) begin
-            dec_active <= 1'b0;
-            dec_half <= 7'd0;
-            dec_state <= 1'b0;
-            dec_sf <= 28'd0;
-            dec_pre <= 3'd0;
-            sf <= 28'd0;
-            pre <= 3'd0;
-        end else if (sample_en) begin
-            if (!dec_active) begin
-                if (pre_det) begin
-                    dec_active <= 1'b1;
-                    dec_half <= 7'd9;
-                    dec_state <= s1;
-                    dec_sf <= 28'd0;
-                    dec_pre <= is_z ? 3'd0 : (is_x ? 3'd1 : 3'd2);
-                end
-            end else begin
-                if (!dec_half[0])
-                    dec_state <= s1;
-                else begin
-                    bit_idx = (dec_half - 7'd8) >> 1;
-                    dec_sf[bit_idx] = dec_state ^ s1;
-                    dec_state <= s1;
-                end
-                if (dec_half == 7'd63) begin
-                    sf <= dec_sf;
-                    pre <= dec_pre;
-                    valid <= 1'b1;
-                    dec_active <= 1'b0;
-                end
-                dec_half <= dec_half + 7'd1;
-            end
-        end
-    end
-endmodule

@@ -24,6 +24,7 @@ LOADER   = openFPGALoader
 
 RTL_CORE = i2s_to_spdif.v spdif_tx.v   # wrapper + single shared BMC encoder
 TB       = tb.v
+CHECK_SRC = bmc_check.v               # test-only decoder, never in board build
 
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
@@ -62,7 +63,7 @@ sim16 sim24 sim16d sim24d: sim%: tb%
 
 # ---- encoder cross-check: original golden vs spdif_tx -----------------------
 CROSS_TB = tb_spdif_crosscheck.v
-CROSS_SRC = $(CROSS_TB) i2s_to_spdif_golden.v spdif_tx.v
+CROSS_SRC = $(CROSS_TB) $(CHECK_SRC) i2s_to_spdif_golden.v spdif_tx.v
 
 sim_crosscheck: cross16 cross24 cross16d cross24d
 	@echo "ALL CROSSCHECKS PASS (16/24-bit, delay=0 and delay=1)"
@@ -95,8 +96,8 @@ sim_jitter: $(JITTER_BIN)
 $(JITTER_BIN): $(JITTER_TB) jitter_mon.v
 	$(IVERILOG) -g2012 -DSIM -o $@ $(JITTER_TB) jitter_mon.v
 
-$(SIM_BINS): tb%: $(TB) $(RTL_CORE)
-	$(IVERILOG) -g2012 -DSIM -DNUM_FRAMES=200 $(DEFS_$*) -o $@ $(TB) $(RTL_CORE)
+$(SIM_BINS): tb%: $(TB) $(RTL_CORE) $(CHECK_SRC)
+	$(IVERILOG) -g2012 -DSIM -DNUM_FRAMES=200 $(DEFS_$*) -o $@ $(TB) $(RTL_CORE) $(CHECK_SRC)
 
 # ---- Replay + VCD debug harness -------------------------------------------
 # Examples:
@@ -109,8 +110,8 @@ REPLAY_DEF = -DAUDIO_WIDTH=16 -DI2S_DELAY=1 -DNUM_FRAMES=200
 replay: $(REPLAY_BIN)
 	$(VVP) ./$(REPLAY_BIN) $(REPLAY_ARGS)
 
-$(REPLAY_BIN): $(REPLAY_TB) $(RTL_CORE)
-	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $(REPLAY_TB) $(RTL_CORE)
+$(REPLAY_BIN): $(REPLAY_TB) $(RTL_CORE) $(CHECK_SRC)
+	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $(REPLAY_TB) $(RTL_CORE) $(CHECK_SRC)
 
 synth:
 	$(YOSYS) -p "read_verilog $(RTL_CORE); hierarchy -top i2s_to_spdif; synth -top i2s_to_spdif"

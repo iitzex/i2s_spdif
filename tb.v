@@ -114,18 +114,28 @@ module tb;
         .i2s_data(i2s_data), .spdif_out(spdif_out)
     );
 
-    // ---- Independent S/PDIF decoder -------------------------------------
-    reg [8:0]  pre_sr9;         // [8] = last half-cell before the 8-bit window
-    reg        dec_active;
-    reg [6:0]  dec_half;        // 0..63; 0..7 = preamble, 8..63 = data
-    reg [27:0] dec_sf;          // subframe bits 31..4
-    reg        dec_state;       // level of previous half-cell
-    reg [15:0] dec_frame;
-    reg        dec_chan;
-    reg [15:0] dec_cur_frame;
-    reg        dec_cur_chan;
-    integer    errors;
-    integer    subframes;
+    // ---- Independent S/PDIF decoder (shared test-only bmc_check) -----------
+    wire dec_clk = ~clk;         // decoder samples at the negedge of clk
+    wire [27:0] dec_sf;
+    wire [2:0]  dec_pre;
+    wire        dec_valid, dec_pre_start;
+    wire [6:0]  dec_half;
+    wire        dec_err_first, dec_err_boundary, dec_err_parity, dec_err_vu;
+
+    bmc_check #(.OVERSAMPLE(0)) u_dec (
+        .clk(dec_clk), .reset_n(reset_n), .din(spdif_out),
+        .sf(dec_sf), .pre(dec_pre), .valid(dec_valid),
+        .pre_start(dec_pre_start), .half(dec_half),
+        .err_first_data(dec_err_first), .err_boundary(dec_err_boundary),
+        .err_parity(dec_err_parity), .err_vu(dec_err_vu)
+    );
+
+    reg [15:0] dec_frame = 16'd0;
+    reg        dec_chan  = 1'b0;
+    reg [15:0] dec_cur_frame = 16'd0;
+    reg        dec_cur_chan  = 1'b0;
+    integer errors = 0;
+    integer subframes = 0;
 
     task automatic check_preamble(input [2:0] got);
         reg [2:0] expected;
@@ -142,143 +152,61 @@ module tb;
         end
     endtask
 
-    // The 8-bit preamble shift register reaches its pattern on the same
-    // negedge that carries the FIRST data half-cell.  Consume that half-cell
-    // here, then continue from half index 9.
-    task automatic start_decode(input [2:0] got);
-        begin
-            dec_cur_frame = dec_frame;
-            dec_cur_chan  = dec_chan;
-            check_preamble(got);
-            // BMC requires a transition at every bit-cell boundary, including
-            // the one into the preamble.  The preamble pattern is complemented
-            // by the transmitter when the preceding line state is 1, so this
-            // check covers both cases.
-            if (pre_sr9[8] === pre_sr9[7]) begin
-                $display("ERROR [%0t] no transition into preamble (state=%b)",
-                         $time, pre_sr9[8]);
-                errors = errors + 1;
-            end
-            if (spdif_out !== ~dec_state) begin
-                $display("ERROR [%0t] first data half-cell is %b, expected %b",
-                         $time, spdif_out, ~dec_state);
-                errors = errors + 1;
-            end
-            dec_state  <= spdif_out;
-            dec_active <= 1'b1;
-            dec_half   <= 8'd9;
-            dec_sf     <= 28'd0;
-        end
-    endtask
-
-    initial begin
-        pre_sr9      = 9'd0;
-        dec_active   = 1'b0;
-        dec_half     = 7'd0;
-        dec_sf       = 28'd0;
-        dec_state    = 1'b0;
-        dec_frame    = 16'd0;
-        dec_chan     = 1'b0;
-        dec_cur_frame = 16'd0;
-        dec_cur_chan  = 1'b0;
-        errors       = 0;
-        subframes    = 0;
-    end
-
-    always @(negedge clk) begin
-        integer bit_idx;
-        reg [7:0] pat;
-        reg d;
+    // bmc_check outputs are registered on dec_clk (= negedge clk), so inspect
+    // them on the following posedge clk.
+    always @(posedge clk) begin
         reg [23:0] expected_sample;
         reg [23:0] got_audio;
 
-        if (!reset_n) begin
-            pre_sr9 <= 9'd0;
-            dec_active <= 1'b0;
-            dec_half <= 7'd0;
-            dec_sf <= 28'd0;
-            dec_state <= 1'b0;
-        end else begin
-            pre_sr9 <= {pre_sr9[7:0], spdif_out};
+        if (dec_err_first) begin
+            $display("ERROR [%0t] first data half-cell follows same state", $time);
+            errors = errors + 1;
+        end
+        if (dec_err_boundary) begin
+            $display("ERROR [%0t] missing boundary transition at half %0d",
+                     $time, dec_half);
+            errors = errors + 1;
+        end
+        if (dec_pre_start) begin
+            dec_cur_frame = dec_frame;
+            dec_cur_chan  = dec_chan;
+        end
+        if (dec_valid) begin
+            check_preamble(dec_pre);
+            if (dec_err_parity) begin
+                $display("ERROR [%0t] parity not even (sf=%h)", $time, dec_sf);
+                errors = errors + 1;
+            end
+            if (dec_err_vu) begin
+                $display("ERROR [%0t] V/U not zero (sf=%h)", $time, dec_sf);
+                errors = errors + 1;
+            end
 
-            if (!dec_active) begin
-                pat = pre_sr9[7:0];
-                // A preamble must begin with a transition.  This also rejects
-                // false matches made from idle 0s plus the leading bits of a
-                // real preamble.  Accept both the "preceding state = 0"
-                // pattern and its complement (used when state = 1).
-                if (pre_sr9[8] !== pre_sr9[7]) begin
-                    if (pat == 8'b11101000 || pat == 8'b00010111)
-                        start_decode(3'd0);
-                    else if (pat == 8'b11100010 || pat == 8'b00011101)
-                        start_decode(3'd1);
-                    else if (pat == 8'b11100100 || pat == 8'b00011011)
-                        start_decode(3'd2);
-                end
+            expected_sample = sample_for(dec_cur_frame, dec_cur_chan);
+            if (WIDTH == 16)
+                got_audio = {8'd0, dec_sf[23:8]};
+            else
+                got_audio = dec_sf[23:0];
+            if (got_audio[WIDTH-1:0] !== expected_sample[WIDTH-1:0]) begin
+                $display("ERROR [%0t] audio frame %0d ch %0d: got %h expected %h",
+                         $time, dec_cur_frame, dec_cur_chan,
+                         got_audio[WIDTH-1:0], expected_sample[WIDTH-1:0]);
+                errors = errors + 1;
+            end
+            subframes = subframes + 1;
+            if (dec_cur_chan == 1'b1) begin
+                dec_frame = dec_frame + 16'd1;
+                dec_chan  = 1'b0;
             end else begin
-                // BMC rule: first half-cell of every bit differs from previous
-                // state; second half-cell toggles only for data bit 1.
-                if ((dec_half & 7'd1) == 7'd0) begin
-                    if (spdif_out === dec_state) begin
-                        $display("ERROR [%0t] missing boundary transition at half %0d",
-                                 $time, dec_half);
-                        errors = errors + 1;
-                    end
-                    dec_state <= spdif_out;
-                end else begin
-                    bit_idx = (dec_half - 8) >> 1;
-                    d = dec_state ^ spdif_out;
-                    dec_sf[bit_idx] = d;
-                    if (d == 1'b0 && spdif_out !== dec_state) begin
-                        $display("ERROR [%0t] mid-bit transition for data 0", $time);
-                        errors = errors + 1;
-                    end
-                    dec_state <= spdif_out;
-                end
-
-                if (dec_half == 7'd63) begin
-                    // All 28 payload bits decoded.
-                    if (^dec_sf !== 1'b0) begin
-                        $display("ERROR [%0t] parity not even (sf=%h)", $time, dec_sf);
-                        errors = errors + 1;
-                    end
-                    // V and U must be zero; C carries channel status.
-                    if (dec_sf[25:24] !== 2'b00) begin
-                        $display("ERROR [%0t] V/U not zero (sf=%h)", $time, dec_sf);
-                        errors = errors + 1;
-                    end
-
-                    expected_sample = sample_for(dec_cur_frame, dec_cur_chan);
-                    if (WIDTH == 16)
-                        got_audio = {8'd0, dec_sf[23:8]};
-                    else
-                        got_audio = dec_sf[23:0];
-                    if (got_audio[WIDTH-1:0] !== expected_sample[WIDTH-1:0]) begin
-                        $display("ERROR [%0t] audio frame %0d ch %0d: got %h expected %h",
-                                 $time, dec_cur_frame, dec_cur_chan,
-                                 got_audio[WIDTH-1:0], expected_sample[WIDTH-1:0]);
-                        errors = errors + 1;
-                    end
-                    subframes = subframes + 1;
-                    if (dec_cur_chan == 1'b1) begin
-                        dec_frame <= dec_frame + 16'd1;
-                        dec_chan  <= 1'b0;
-                    end else begin
-                        dec_chan  <= 1'b1;
-                    end
-                    dec_active <= 1'b0;
-
-                    if (dec_cur_frame == NUM_FRAMES - 1 && dec_cur_chan == 1'b1) begin
-                        if (errors == 0)
-                            $display("RESULT: PASS - width=%0d, frames=%0d, subframes=%0d, preamble/audio/parity/BMC all OK",
-                                     WIDTH, NUM_FRAMES, subframes);
-                        else
-                            $display("RESULT: FAIL - width=%0d, errors=%0d", WIDTH, errors);
-                        $finish;
-                    end
-                end else begin
-                    dec_half <= dec_half + 7'd1;
-                end
+                dec_chan  = 1'b1;
+            end
+            if (dec_cur_frame == NUM_FRAMES - 1 && dec_cur_chan == 1'b1) begin
+                if (errors == 0)
+                    $display("RESULT: PASS - width=%0d, frames=%0d, subframes=%0d, preamble/audio/parity/BMC all OK",
+                             WIDTH, NUM_FRAMES, subframes);
+                else
+                    $display("RESULT: FAIL - width=%0d, errors=%0d", WIDTH, errors);
+                $finish;
             end
         end
     end

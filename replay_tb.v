@@ -180,16 +180,26 @@ module replay_tb;
         .i2s_data(i2s_data), .spdif_out(spdif_out)
     );
 
-    // ---- Independent S/PDIF decoder (same rules as tb.v) ------------------
-    reg [8:0]  pre_sr9;
-    reg        dec_active;
-    reg [6:0]  dec_half;
-    reg [27:0] dec_sf;
-    reg        dec_state;
-    reg [15:0] dec_frame;
-    reg [15:0] dec_chan;
-    reg [15:0] dec_cur_frame;
-    reg        dec_cur_chan;
+    // ---- Independent S/PDIF decoder (shared test-only bmc_check) -----------
+    wire dec_clk = ~clk;
+    wire [27:0] dec_sf;
+    wire [2:0]  dec_pre;
+    wire        dec_valid, dec_pre_start;
+    wire [6:0]  dec_half;
+    wire        dec_err_first, dec_err_boundary, dec_err_parity, dec_err_vu;
+
+    bmc_check #(.OVERSAMPLE(0)) u_dec (
+        .clk(dec_clk), .reset_n(reset_n), .din(spdif_out),
+        .sf(dec_sf), .pre(dec_pre), .valid(dec_valid),
+        .pre_start(dec_pre_start), .half(dec_half),
+        .err_first_data(dec_err_first), .err_boundary(dec_err_boundary),
+        .err_parity(dec_err_parity), .err_vu(dec_err_vu)
+    );
+
+    reg [15:0] dec_frame = 16'd0;
+    reg [15:0] dec_chan  = 16'd0;
+    reg [15:0] dec_cur_frame = 16'd0;
+    reg        dec_cur_chan  = 1'b0;
     integer errors = 0;
     integer subframes = 0;
     reg trigger_seen = 0;
@@ -213,167 +223,106 @@ module replay_tb;
         end
     endtask
 
-    task automatic start_decode(input [2:0] got);
-        begin
-            dec_cur_frame = dec_frame;
-            dec_cur_chan  = dec_chan;
-            check_preamble(got);
-            if (pre_sr9[8] === pre_sr9[7]) begin
-                $display("ERROR [%0t] no transition into preamble (state=%b)",
-                         $time, pre_sr9[8]);
-                errors = errors + 1;
-            end
-            if (spdif_out !== ~dec_state) begin
-                $display("ERROR [%0t] first data half-cell is %b, expected %b",
-                         $time, spdif_out, ~dec_state);
-                errors = errors + 1;
-            end
-            dec_state  <= spdif_out;
-            dec_active <= 1'b1;
-            dec_half   <= 8'd9;
-            dec_sf     <= 28'd0;
-        end
-    endtask
-
     initial begin
-        pre_sr9      = 9'd0;
-        dec_active   = 1'b0;
-        dec_half     = 7'd0;
-        dec_sf       = 28'd0;
-        dec_state    = 1'b0;
-        dec_frame    = 16'd0;
-        dec_chan     = 1'b0;
-        dec_cur_frame = 16'd0;
-        dec_cur_chan  = 1'b0;
         trig_fd = $fopen("replay_trigger.txt", "w");
     end
 
-    always @(negedge clk) begin
-        integer bit_idx;
-        reg [7:0] pat;
-        reg d;
+    // bmc_check outputs are registered on dec_clk (= negedge clk), so inspect
+    // them on the following posedge clk.
+    always @(posedge clk) begin
+        integer errors_before;
         reg [23:0] expected_sample;
         reg [23:0] got_audio;
-        integer errors_before;
 
-        if (!reset_n) begin
-            pre_sr9 <= 9'd0;
-            dec_active <= 1'b0;
-            dec_half <= 7'd0;
-            dec_sf <= 28'd0;
-            dec_state <= 1'b0;
-        end else begin
-            pre_sr9 <= {pre_sr9[7:0], spdif_out};
-            errors_before = errors;
+        errors_before = errors;
+        if (dec_err_first) begin
+            $display("ERROR [%0t] first data half-cell follows same state", $time);
+            errors = errors + 1;
+        end
+        if (dec_err_boundary) begin
+            $display("ERROR [%0t] missing boundary transition at half %0d",
+                     $time, dec_half);
+            errors = errors + 1;
+        end
+        if (dec_pre_start) begin
+            dec_cur_frame = dec_frame;
+            dec_cur_chan  = dec_chan;
+        end
+        if (dec_valid) begin
+            check_preamble(dec_pre);
+            if (dec_err_parity) begin
+                $display("ERROR [%0t] parity not even (sf=%h)", $time, dec_sf);
+                errors = errors + 1;
+            end
+            if (dec_err_vu) begin
+                $display("ERROR [%0t] V/U not zero (sf=%h)", $time, dec_sf);
+                errors = errors + 1;
+            end
 
-            if (!dec_active) begin
-                pat = pre_sr9[7:0];
-                if (pre_sr9[8] !== pre_sr9[7]) begin
-                    if (pat == 8'b11101000 || pat == 8'b00010111)
-                        start_decode(3'd0);
-                    else if (pat == 8'b11100010 || pat == 8'b00011101)
-                        start_decode(3'd1);
-                    else if (pat == 8'b11100100 || pat == 8'b00011011)
-                        start_decode(3'd2);
+            expected_sample = dec_cur_chan ?
+                              vec_right[dec_cur_frame] : vec_left[dec_cur_frame];
+            if (dec_cur_frame == inject_frame && dec_cur_chan == 1'b0)
+                expected_sample[0] = ~expected_sample[0];   // fault injection
+            if (WIDTH == 16)
+                got_audio = {8'd0, dec_sf[23:8]};
+            else
+                got_audio = dec_sf[23:0];
+            if (got_audio[WIDTH-1:0] !== expected_sample[WIDTH-1:0]) begin
+                $display("ERROR [%0t] audio frame %0d ch %0d: got %h expected %h",
+                         $time, dec_cur_frame, dec_cur_chan,
+                         got_audio[WIDTH-1:0], expected_sample[WIDTH-1:0]);
+                errors = errors + 1;
+            end
+            subframes = subframes + 1;
+
+            // ---- Trigger bookkeeping --------------------------------------
+            if (!trigger_seen) begin
+                if (trig_arg == "error" && errors > errors_before) begin
+                    trigger_seen = 1;
+                    trigger_time = $time;
+                    trigger_at_frame = dec_cur_frame;
+                    $display("TRIGGER t=%0t reason=error frame=%0d ch=%0d",
+                             $time, dec_cur_frame, dec_cur_chan);
+                end else if (trig_arg == "frame" &&
+                             dec_cur_frame == trigger_frame &&
+                             dec_cur_chan == 1'b0) begin
+                    trigger_seen = 1;
+                    trigger_time = $time;
+                    trigger_at_frame = dec_cur_frame;
+                    $display("TRIGGER t=%0t reason=frame frame=%0d",
+                             $time, dec_cur_frame);
                 end
+            end else if (dec_cur_chan == 1'b1) begin
+                frames_after_trigger = frames_after_trigger + 1;
+            end
+
+            if (dec_cur_chan == 1'b1) begin
+                dec_frame = dec_frame + 16'd1;
+                dec_chan  = 16'd0;
             end else begin
-                if ((dec_half & 7'd1) == 7'd0) begin
-                    if (spdif_out === dec_state) begin
-                        $display("ERROR [%0t] missing boundary transition at half %0d",
-                                 $time, dec_half);
-                        errors = errors + 1;
-                    end
-                    dec_state <= spdif_out;
-                end else begin
-                    bit_idx = (dec_half - 8) >> 1;
-                    d = dec_state ^ spdif_out;
-                    dec_sf[bit_idx] = d;
-                    if (d == 1'b0 && spdif_out !== dec_state) begin
-                        $display("ERROR [%0t] mid-bit transition for data 0", $time);
-                        errors = errors + 1;
-                    end
-                    dec_state <= spdif_out;
-                end
+                dec_chan  = 16'd1;
+            end
 
-                if (dec_half == 7'd63) begin
-                    if (^dec_sf !== 1'b0) begin
-                        $display("ERROR [%0t] parity not even (sf=%h)", $time, dec_sf);
-                        errors = errors + 1;
-                    end
-                    if (dec_sf[25:24] !== 2'b00) begin
-                        $display("ERROR [%0t] V/U not zero (sf=%h)", $time, dec_sf);
-                        errors = errors + 1;
-                    end
-
-                    expected_sample = dec_cur_chan ?
-                                      vec_right[dec_cur_frame] : vec_left[dec_cur_frame];
-                    if (dec_cur_frame == inject_frame && dec_cur_chan == 1'b0)
-                        expected_sample[0] = ~expected_sample[0];   // fault injection
-                    if (WIDTH == 16)
-                        got_audio = {8'd0, dec_sf[23:8]};
-                    else
-                        got_audio = dec_sf[23:0];
-                    if (got_audio[WIDTH-1:0] !== expected_sample[WIDTH-1:0]) begin
-                        $display("ERROR [%0t] audio frame %0d ch %0d: got %h expected %h",
-                                 $time, dec_cur_frame, dec_cur_chan,
-                                 got_audio[WIDTH-1:0], expected_sample[WIDTH-1:0]);
-                        errors = errors + 1;
-                    end
-                    subframes = subframes + 1;
-
-                    // ---- Trigger bookkeeping ------------------------------
-                    if (!trigger_seen) begin
-                        if (trig_arg == "error" && errors > errors_before) begin
-                            trigger_seen = 1;
-                            trigger_time = $time;
-                            trigger_at_frame = dec_cur_frame;
-                            $display("TRIGGER t=%0t reason=error frame=%0d ch=%0d",
-                                     $time, dec_cur_frame, dec_cur_chan);
-                        end else if (trig_arg == "frame" &&
-                                     dec_cur_frame == trigger_frame &&
-                                     dec_cur_chan == 1'b0) begin
-                            trigger_seen = 1;
-                            trigger_time = $time;
-                            trigger_at_frame = dec_cur_frame;
-                            $display("TRIGGER t=%0t reason=frame frame=%0d",
-                                     $time, dec_cur_frame);
-                        end
-                    end else if (dec_cur_chan == 1'b1) begin
-                        frames_after_trigger = frames_after_trigger + 1;
-                    end
-
-                    if (dec_cur_chan == 1'b1) begin
-                        dec_frame <= dec_frame + 16'd1;
-                        dec_chan  <= 1'b0;
-                    end else begin
-                        dec_chan  <= 1'b1;
-                    end
-                    dec_active <= 1'b0;
-
-                    if (!finished &&
-                        ((dec_cur_frame == num_frames - 1 && dec_cur_chan == 1'b1) ||
-                         (trigger_seen && frames_after_trigger >= post_frames))) begin
-                        finished = 1;
-                        if (trigger_seen)
-                            $fdisplay(trig_fd, "trigger=%0s time=%0t frame=%0d",
-                                      trig_arg, trigger_time, trigger_at_frame);
-                        else
-                            $fdisplay(trig_fd, "trigger=none time=0 frame=-1");
-                        $fclose(trig_fd);
-                        if (errors == 0)
-                            $display("RESULT: PASS - frames=%0d subframes=%0d, replay=%0s",
-                                     num_frames, subframes,
-                                     (vec_file == "") ? "pattern" : "file");
-                        else
-                            $display("RESULT: FAIL - frames=%0d errors=%0d trigger=%0s",
-                                     num_frames, errors,
-                                     trigger_seen ? "yes" : "no");
-                        $dumpoff;
-                        $finish;
-                    end
-                end else begin
-                    dec_half <= dec_half + 7'd1;
-                end
+            if (!finished &&
+                ((dec_cur_frame == num_frames - 1 && dec_cur_chan == 1'b1) ||
+                 (trigger_seen && frames_after_trigger >= post_frames))) begin
+                finished = 1;
+                if (trigger_seen)
+                    $fdisplay(trig_fd, "trigger=%0s time=%0t frame=%0d",
+                              trig_arg, trigger_time, trigger_at_frame);
+                else
+                    $fdisplay(trig_fd, "trigger=none time=0 frame=-1");
+                $fclose(trig_fd);
+                if (errors == 0)
+                    $display("RESULT: PASS - frames=%0d subframes=%0d, replay=%0s",
+                             num_frames, subframes,
+                             (vec_file == "") ? "pattern" : "file");
+                else
+                    $display("RESULT: FAIL - frames=%0d errors=%0d trigger=%0s",
+                             num_frames, errors,
+                             trigger_seen ? "yes" : "no");
+                $dumpoff;
+                $finish;
             end
         end
     end

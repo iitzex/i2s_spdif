@@ -12,7 +12,8 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 | `i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
 | `i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
 | `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
-| `tb.v` | self-checking testbench：獨立 BMC 解碼器，不復用 DUT 編碼邏輯 |
+| `bmc_check.v` | test-only 共用 BMC decoder/checker；`tb.v` / `replay_tb.v` 用 1x，crosscheck 用 4x oversampling，不復用 DUT 編碼邏輯 |
+| `tb.v` | self-checking testbench：接 `bmc_check`，檢查 preamble / audio / parity / V/U |
 | `top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
 | `pins_i5.lpf` | i5 腳位約束（輸入下拉、輸出 LVCMOS33） |
 | `i2s_rx.v` / `fifo_async.v` / `i2s_spdif_fifo.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
@@ -121,10 +122,11 @@ make clean        # 清除產生檔
 燒錄使用 `openFPGALoader -c dirtyJtag --freq=6000000`；板載 flash 為
 GigaDevice GD25Q16C（16 Mb）。
 
-目前板上狀態（2026-12-01）：git HEAD 是 `eb7ad91`，flash 已重新寫入並 verify
-通過。`5323f91` 之後的 commit 只動 testbench / 文件 / Makefile / Python，RTL
-沒變，所以 flash 內的 bitstream 內容等同 `5323f91`（encoder 統一）；SRAM 亦
-是同一包。若要回復到更早的 `e2b68f9`，checkout 後重新 `make -B build && make flash`。
+目前板上狀態（2026-12-01）：flash 與 SRAM 都是 encoder 統一後的 bitstream
+（`5323f91` 起的 RTL；之後的 commit 只動 testbench / 文件 / Makefile / Python，
+RTL 沒變），`make flash` 已 verify 通過。下面驗證證據中的 commit hash 只記錄
+當時的建置來源，不代表目前 HEAD；若要回復到更早的 `e2b68f9`，checkout 後
+重新 `make -B build && make flash`。
 
 ## JTAG debug
 
@@ -238,11 +240,12 @@ make -B build -> IOLOGIC d20_ioff / core_clk global / critical path 仍是
 make sram     -> ch0=A5000000 ch1=5A000000 ch2=C24C0000 ch3=C3880000
                 ch4=C4000000 ch6=5A5A5A5A ch7=A5A5A5A5 (channel layout 不變)
 make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
-                 （encoder 統一的 bitstream；最近一次在 eb7ad91 重新寫入並 verify，
-                   更早一次曾遇 TDO stuck，重插電源後成功）
+                 （encoder 統一的 bitstream；曾遇 TDO stuck，重插電源後成功）
 make -B replay -> RESULT: PASS - frames=200 subframes=400 (內建 pattern)
-replay +vectors=audio10.hex +trigger=frame +trigger_frame=4 +post=2
-              -> TRIGGER t=104655000 frame=4；RESULT: PASS；replay_trigger.txt 寫入
+replay +trigger=frame +trigger_frame=4 +post=2
+              -> TRIGGER t=104736000 frame=4；RESULT: PASS subframes=12；
+                 replay_trigger.txt 寫入（共用 decoder 後 checking 晚半個 clk，
+                 故時間較舊值差 81 ns）
 replay +trigger=error +inject_frame=3 +post=2
               -> ERROR frame 3 ch 0；TRIGGER reason=error；RESULT: FAIL（預期）
 JTAG ER1      -> K18 lock=1，subframe gap 255/256 e2 cycles
