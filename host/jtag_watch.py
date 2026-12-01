@@ -1,82 +1,50 @@
 #!/usr/bin/env python3
 """Unified long-run JTAGG watcher for the i2s_spdif diagnostic build.
 
-Both watchers share the same ER2 readback/retry logic and ch0 decoder:
+All monitoring modes share the same ER2 readback/retry logic (jtag_common):
 
     ch0 = {A5, d20_mismatch[7:0], d20_unlock[7:0],
            d20_bad_cnt[3:0], b1_bad_cnt[3:0]}
     ch1 = {5A, 4'b0, in_clip, out_clip, wr_drop, rd_und, in_jump}
+    ch2 = {C2, d20_min[3:0], d20_max[3:0], d20_anomaly[15:0]}
+    ch3 = {C3, b1_min[3:0], b1_max[3:0], b1_anomaly[15:0]}
     ch4 = {C4, d20_last_bad[7:0], b1_last_bad[7:0],
            d20_bad_cnt[3:0], b1_bad_cnt[3:0]}
 
 Modes:
-    payload  : every channel, max counters, CLEAN/ANOMALY summary
+    payload  : ch0/ch1/ch4 max counters, CLEAN/ANOMALY summary
                (original jtag_payload_hunt.py behavior)
     anomaly  : ch0 only, baseline/change events with heartbeat
                (original jtag_anomaly_hunt.py behavior)
+    interval : ch2/ch3 edge-interval min/max/anomaly counters
+               (original jtag_jitter_read.py behavior)
 
 The old script names remain as thin wrappers for backward compatibility.
 """
 import argparse
-import datetime
 import sys
 import time
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "looptest"))
-from dirtyjtag import Ecp5Jtag  # noqa: E402
-
-try:
-    from dirtyjtag import reset_device  # noqa: E402
-except ImportError:  # older dirtyjtag.py
-    def reset_device():
-        return None
+from jtag_common import (  # noqa: F401  (re-exported for older callers)
+    DEFAULT_JTAG_KHZ,
+    Ecp5Jtag,
+    now,
+    open_jtag,
+    read_channel,
+    read32,
+    recover,
+    select,
+)
 
 
 MODE_DEFAULTS = {
-    "payload": {"seconds": 300.0, "log": "/tmp/i2s_payload_hunt.log"},
-    "anomaly": {"seconds": 1800.0, "log": "/tmp/i2s_anomaly_hunt.log"},
+    "payload": {"seconds": 300.0, "interval": 1.0,
+                "log": "/tmp/i2s_payload_hunt.log"},
+    "anomaly": {"seconds": 1800.0, "interval": 1.0,
+                "log": "/tmp/i2s_anomaly_hunt.log"},
+    "interval": {"seconds": 1800.0, "interval": 10.0,
+                 "log": "/tmp/i2s_jitter_monitor.log"},
 }
-
-
-def now():
-    return datetime.datetime.now().strftime("%H:%M:%S")
-
-
-def open_jtag():
-    e = Ecp5Jtag(khz=6000)
-    print("idcode", hex(e.idcode()), flush=True)
-    return e
-
-
-def recover(e):
-    """Try TAP reset, then full USB reset/reopen if the target is wedged."""
-    try:
-        e.jtag.tap_reset()
-    except Exception:
-        try:
-            e.close()
-        except Exception:
-            pass
-        try:
-            reset_device()
-        except Exception:
-            pass
-        time.sleep(0.2)
-        e = Ecp5Jtag(khz=6000)
-    return e
-
-
-def select(e, channel):
-    """Select an ER2 channel, verifying readback; returns (ok, jtag)."""
-    for _ in range(6):
-        try:
-            if e.select_channel(channel) == channel:
-                return True, e
-        except Exception:
-            pass
-        e = recover(e)
-    return False, e
 
 
 def decode_ch0(v):
@@ -116,11 +84,24 @@ def decode_ch4(v):
     }
 
 
-def read_channel(e, channel, decoder):
-    ok, e = select(e, channel)
-    if not ok:
-        return None, e
-    return decoder(e.read_er1(bits=32)), e
+def decode_interval(v, sig):
+    """ch2 (d20) / ch3 (b1): {tag, min[3:0], max[3:0], anomaly[15:0]}."""
+    if ((v >> 24) & 0xFF) != sig:
+        return None
+    return {
+        "raw": v,
+        "min": (v >> 20) & 0xF,
+        "max": (v >> 16) & 0xF,
+        "cnt": v & 0xFFFF,
+    }
+
+
+def decode_ch2(v):
+    return decode_interval(v, 0xC2)
+
+
+def decode_ch3(v):
+    return decode_interval(v, 0xC3)
 
 
 def run_payload(args):
@@ -264,22 +245,102 @@ def run_anomaly(args):
     e.close()
 
 
+def run_interval(args):
+    """ch2/ch3 edge-interval monitor (original jtag_jitter_read.py).
+
+    Expected intervals (resolution = one e2 cycle = 44.6 ns):
+        d20 both-edge : 4 / 8 / 12  (1 / 2 / 3 half-cells; 12 = Z/X/Y preamble)
+        b1  rising    : 8            (BCLK = e2/8, 50% duty)
+
+    This is NOT a ps jitter meter. It latches gross interval anomalies into
+    saturating counters so a ~1 Hz JTAG poll can still see one-shot events.
+    Unlike the original reader, ER2 channel selection is verified with
+    readback; a failed select prints '--------' instead of a stale value.
+    """
+    e = open_jtag()
+    started = time.time()
+    reads = 0
+    bad2 = bad3 = 0
+    last_print = 0.0
+    last = {"d20": None, "b1": None}
+
+    with open(args.log, "w") as log:
+        while time.time() - started < args.seconds:
+            v2, e = read32(e, 2)
+            v3, e = read32(e, 3)
+            reads += 1
+
+            d20 = decode_ch2(v2) if v2 is not None else None
+            b1 = decode_ch3(v3) if v3 is not None else None
+            if d20 is None:
+                bad2 += 1
+            if b1 is None:
+                bad3 += 1
+            if d20 is not None and b1 is not None:
+                last["d20"] = d20
+                last["b1"] = b1
+
+            elapsed = time.time() - started
+            if elapsed - last_print >= args.interval:
+                if d20 is None or b1 is None:
+                    raw2 = "%08X" % v2 if v2 is not None else "--------"
+                    raw3 = "%08X" % v3 if v3 is not None else "--------"
+                    line = "%s BAD_SIG ch2=%s ch3=%s" % (now(), raw2, raw3)
+                else:
+                    line = ("%s d20:min=%d max=%d anomaly=%d | "
+                            "b1:min=%d max=%d anomaly=%d" %
+                            (now(), d20["min"], d20["max"], d20["cnt"],
+                             b1["min"], b1["max"], b1["cnt"]))
+                print(line, flush=True)
+                log.write(line + "\n")
+                log.flush()
+                last_print = elapsed
+            time.sleep(args.interval)
+
+        elapsed = time.time() - started
+        d = last["d20"]
+        b = last["b1"]
+        summary = ["elapsed=%.1fs reads=%d bad_sig_ch2=%d bad_sig_ch3=%d" %
+                   (elapsed, reads, bad2, bad3)]
+        if d is None or b is None:
+            summary.append("RESULT INCONCLUSIVE (no valid final sample)")
+        elif d["cnt"] == 0 and b["cnt"] == 0 and bad2 == 0 and bad3 == 0:
+            summary.append("RESULT PASS: no interval anomaly in %.1fs" % elapsed)
+        else:
+            summary.append("RESULT ANOMALY: d20_anomaly=%d b1_anomaly=%d "
+                           "(see %s)" % (d["cnt"], b["cnt"], args.log))
+        if d is not None:
+            summary.append("final d20: min=%d max=%d anomaly=%d" %
+                           (d["min"], d["max"], d["cnt"]))
+        if b is not None:
+            summary.append("final b1 : min=%d max=%d anomaly=%d" %
+                           (b["min"], b["max"], b["cnt"]))
+        for s in summary:
+            print(s, flush=True)
+            log.write(s + "\n")
+    e.close()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--mode", choices=sorted(MODE_DEFAULTS), default="payload")
     ap.add_argument("--seconds", type=float, default=None)
-    ap.add_argument("--interval", type=float, default=1.0)
+    ap.add_argument("--interval", type=float, default=None)
     ap.add_argument("--log", default=None)
     args = ap.parse_args(argv)
 
     defaults = MODE_DEFAULTS[args.mode]
     if args.seconds is None:
         args.seconds = defaults["seconds"]
+    if args.interval is None:
+        args.interval = defaults["interval"]
     if args.log is None:
         args.log = defaults["log"]
 
     if args.mode == "payload":
         run_payload(args)
+    elif args.mode == "interval":
+        run_interval(args)
     else:
         run_anomaly(args)
     return 0

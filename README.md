@@ -4,27 +4,39 @@
 biphase-mark 單線輸出。包含可參數化 IP、self-checking testbench，以及
 Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 
+## 目錄結構
+
+| 目錄 | 內容 |
+| --- | --- |
+| `rtl/` | 板級 + IP core 的所有 Verilog RTL |
+| `tb/` | testbench、test-only decoder/checker、golden encoder |
+| `host/` | JTAG 觀測 python 工具 |
+| `out/` | 所有產生檔（TB 執行檔、VCD、json/config/bit）；`make clean` 會整個刪除 |
+| （根目錄） | `Makefile`、`README.md`、`pins_i5.lpf` |
+
 ## 檔案
 
 | 檔案 | 用途 |
 | --- | --- |
-| `spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24`；16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
-| `i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
-| `i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
-| `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
-| `bmc_check.v` | test-only 共用 BMC decoder/checker；`tb.v` / `replay_tb.v` 用 1x，crosscheck 用 4x oversampling，不復用 DUT 編碼邏輯 |
-| `tb.v` | self-checking testbench：接 `bmc_check`，檢查 preamble / audio / parity / V/U |
-| `top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
+| `rtl/spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24`；16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
+| `rtl/i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
+| `tb/i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
+| `tb/tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
+| `tb/bmc_check.v` | test-only 共用 BMC decoder/checker；`tb.v` / `replay_tb.v` 用 1x，crosscheck 用 4x oversampling，不復用 DUT 編碼邏輯 |
+| `tb/tb.v` | self-checking testbench：接 `bmc_check`，檢查 preamble / audio / parity / V/U |
+| `rtl/top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
 | `pins_i5.lpf` | i5 腳位約束（輸入下拉、輸出 LVCMOS33） |
-| `i2s_rx.v` / `fifo_async.v` / `i2s_spdif_fifo.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
-| `spdif_debug.v` | 所有 observation 集中於此：K18/d20 解碼、payload 比對、interval monitor、channel packing |
-| `sync_2ff.v` | 跨 clock domain 的兩級同步器 |
-| `jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port |
-| `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（K18 / d20，debug/reference 用） |
-| `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
-| `rx_probe_tb.v` | `spdif_rx_probe` 的仿真 testbench（200/200 sample） |
+| `rtl/i2s_rx.v` / `rtl/fifo_async.v` / `rtl/i2s_spdif_fifo.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
+| `rtl/spdif_debug.v` | 所有 observation 集中於此：K18/d20 解碼、payload 比對、interval monitor、channel packing |
+| `rtl/sync_2ff.v` | 跨 clock domain 的兩級同步器 |
+| `rtl/jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port |
+| `rtl/spdif_rx_probe.v` | 獨立 BMC 接收解碼器（K18 / d20，debug/reference 用） |
+| `tb/tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
+| `tb/rx_probe_tb.v` | `spdif_rx_probe` 的仿真 testbench（200/200 sample） |
+| `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
+| `host/jtag_jitter_read.py` | 舊名入口（--mode interval → jtag_watch 實作） |
 | `Makefile` | 仿真、IP synth、板級 build / flash / sram |
-| `sine_tb.v` | 早期正弦測試（Makefile 未使用，保留供參考） |
+| `tb/sine_tb.v` | 早期正弦測試（Makefile 未使用，保留供參考） |
 
 > 檔案更名：`top_i2s_test.v` → `top_i2s_spdif.v`、
 > `pins_i2s_test.lpf` → `pins_i5.lpf`。舊的 `test-*` Makefile targets 保留為別名。
@@ -170,10 +182,10 @@ ER2 讀值可用 `e.select_channel(n)` 驗證 readback 後再 `e.read_er1()`。
 長時間監控邏輯集中在 `jtag_watch.py`，舊腳本只剩薄殼 wrapper：
 
 ```sh
-python3 jtag_watch.py --mode payload  --seconds 60 --log /tmp/payload.log
-python3 jtag_watch.py --mode anomaly  --seconds 60 --log /tmp/anomaly.log
-python3 jtag_payload_hunt.py --seconds 60   # 等價 --mode payload
-python3 jtag_anomaly_hunt.py --seconds 60   # 等價 --mode anomaly
+python3 host/jtag_watch.py --mode payload  --seconds 60 --log /tmp/payload.log
+python3 host/jtag_watch.py --mode anomaly  --seconds 60 --log /tmp/anomaly.log
+python3 host/jtag_payload_hunt.py --seconds 60   # 等價 --mode payload
+python3 host/jtag_anomaly_hunt.py --seconds 60   # 等價 --mode anomaly
 ```
 
 `payload` 模式讀 ch0/ch1/ch4 並給 `CLEAN/ANOMALY` 總結；`anomaly` 模式直接讀
@@ -185,8 +197,8 @@ ER2 readback 並在 TAP/USB reset 重連後回傳新的 JTAG 物件。
 
 `replay_tb.v` 把 I2S audio frame 從文字檔回放進 `i2s_to_spdif.v`，用與
 `tb.v` 相同的獨立 BMC decoder 比對 audio，並把刺激訊號與整個 DUT hierarchy
-dump 到 `replay.vcd`。不用改 RTL、不用重新 build bitstream，適合在 sim 裡
-看事件前後任意 internal signal。
+dump 到 `out/replay.vcd`（可用 `+vcd=` 覆寫）。不用改 RTL、不用重新
+build bitstream，適合在 sim 裡看事件前後任意 internal signal。
 
 向量格式：每行一個 audio frame，兩個 24-bit hex（左 / 右），不加 `0x`、不加註解：
 
@@ -220,8 +232,8 @@ make -B replay REPLAY_DEF='-DAUDIO_WIDTH=24 -DI2S_DELAY=0 -DNUM_FRAMES=200'
 
 輸出：
 
-- `replay.vcd`：stimulus + 完整 DUT hierarchy，可用 GTKWave 直接看。
-- `replay_trigger.txt`：`trigger=<source> time=<ps> frame=<n>`；`time` 單位是
+- `out/replay.vcd`：stimulus + 完整 DUT hierarchy，可用 GTKWave 直接看。
+- `out/replay_trigger.txt`：`trigger=<source> time=<ps> frame=<n>`；`time` 單位是
   1 ps（與 VCD timescale 相同），可直接拿去定位波形。
 
 ## 驗證證據（實際執行）

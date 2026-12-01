@@ -66,6 +66,7 @@ module replay_tb;
     integer frames_after_trigger = 0;
 
     reg [1023:0] vec_file = "";
+    reg [1023:0] vcd_file = "";
     reg [1023:0] trig_arg = "";
 
     integer i, fd, cnt;
@@ -114,7 +115,10 @@ module replay_tb;
                      num_frames, WIDTH, I2S_DELAY);
         end
 
-        $dumpfile("replay.vcd");
+        if ($value$plusargs("vcd=%s", vcd_file))
+            $dumpfile(vcd_file);
+        else
+            $dumpfile("replay.vcd");
         $dumpvars(0, clk, reset_n, bclk, lrck, i2s_data, spdif_out);
         $dumpvars(0, dut);
     end

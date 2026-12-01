@@ -1,6 +1,10 @@
 # I2S -> S/PDIF for Colorlight i5 (LFE5U-25F-6BG381C)
 # Board design: external I2S pass-through + S/PDIF output on d20.
 #
+# Layout: rtl/ board+IP RTL, tb/ testbenches, host/ JTAG python tools,
+#         out/ all generated artifacts (removed by make clean).
+#         (artifact dir must not be named "build/": that is the bitstream target)
+#
 # Usage:
 #   make sim          - Core self-checking simulation (16-bit + 24-bit)
 #   make sim_crosscheck - Golden i2s_to_spdif vs shared spdif_tx encoder
@@ -10,7 +14,7 @@
 #   make build        - Build top_i2s_spdif.bit (synth -> place & route -> pack)
 #   make flash        - Build and write the bitstream to SPI flash (verify)
 #   make sram         - Build and load the bitstream to SRAM only
-#   make clean        - Remove generated files
+#   make clean        - Remove generated files (out/ + stray root artifacts)
 #
 # Old target names (test-synth / test-pnr / test-bit / test-flash / test-sram)
 # are kept as aliases.
@@ -22,23 +26,27 @@ NEXTPNR  = nextpnr-ecp5
 ECPPACK  = ecppack
 LOADER   = openFPGALoader
 
-RTL_CORE = i2s_to_spdif.v spdif_tx.v   # wrapper + single shared BMC encoder
-TB       = tb.v
-CHECK_SRC = bmc_check.v               # test-only decoder, never in board build
+RTL_CORE = rtl/i2s_to_spdif.v rtl/spdif_tx.v   # wrapper + single shared BMC encoder
+TB       = tb/tb.v
+CHECK_SRC = tb/bmc_check.v                     # test-only decoder, never in board build
 
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
-BOARD_SRC = $(RTL_CORE) spdif_rx_probe.v $(TOP).v jtag_debug.v \
-	fifo_async.v i2s_rx.v i2s_spdif_fifo.v jitter_mon.v \
-	sync_2ff.v spdif_debug.v
+BOARD_SRC = $(RTL_CORE) rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
+	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/jitter_mon.v \
+	rtl/sync_2ff.v rtl/spdif_debug.v
 
-JSON = $(TOP).json
-CFG  = $(TOP)_out.config
-BIT  = $(TOP).bit
+BUILD = out
+JSON = $(BUILD)/$(TOP).json
+CFG  = $(BUILD)/$(TOP)_out.config
+BIT  = $(BUILD)/$(TOP).bit
 
 LOADER_FLAGS = -c dirtyJtag --freq=6000000
 
 all: sim
+
+$(BUILD):
+	mkdir -p $(BUILD)
 
 # ---- IP core simulation / synthesis ----------------------------------------
 # One compile rule per family; width/delay defines live in the variables below.
@@ -58,59 +66,59 @@ CROSS_DEFS_24d = -DAUDIO_WIDTH=24 -DI2S_DELAY=1
 sim: sim16 sim24 sim16d sim24d
 	@echo "ALL SIMS PASS (16/24-bit, delay=0 and delay=1)"
 
-sim16 sim24 sim16d sim24d: sim%: tb%
-	$(VVP) ./tb$*
+sim16 sim24 sim16d sim24d: sim%: $(BUILD)/tb%
+	$(VVP) $(BUILD)/tb$*
+
+$(addprefix $(BUILD)/,$(SIM_BINS)): $(BUILD)/tb%: $(TB) $(RTL_CORE) $(CHECK_SRC) | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -DNUM_FRAMES=200 $(DEFS_$*) -o $@ $(TB) $(RTL_CORE) $(CHECK_SRC)
 
 # ---- encoder cross-check: original golden vs spdif_tx -----------------------
-CROSS_TB = tb_spdif_crosscheck.v
-CROSS_SRC = $(CROSS_TB) $(CHECK_SRC) i2s_to_spdif_golden.v spdif_tx.v
+CROSS_TB = tb/tb_spdif_crosscheck.v
+CROSS_SRC = $(CROSS_TB) $(CHECK_SRC) tb/i2s_to_spdif_golden.v rtl/spdif_tx.v
 
 sim_crosscheck: cross16 cross24 cross16d cross24d
 	@echo "ALL CROSSCHECKS PASS (16/24-bit, delay=0 and delay=1)"
 
-cross16 cross24 cross16d cross24d: cross%: tbcross%
-	$(VVP) ./tbcross$*
+cross16 cross24 cross16d cross24d: cross%: $(BUILD)/tbcross%
+	$(VVP) $(BUILD)/tbcross$*
 
-tbcross16 tbcross24 tbcross16d tbcross24d: tbcross%: $(CROSS_SRC)
+$(addprefix $(BUILD)/,$(CROSS_BINS)): $(BUILD)/tbcross%: $(CROSS_SRC) | $(BUILD)
 	$(IVERILOG) -g2012 -DNUM_FRAMES=100 $(CROSS_DEFS_$*) -o $@ $(CROSS_SRC)
 
 # ---- board debug block self-check ------------------------------------------
-DEBUG_TB  = tb_spdif_debug.v
+DEBUG_TB  = tb/tb_spdif_debug.v
 DEBUG_BIN = tb_spdif_debug
 
-sim_debug: $(DEBUG_BIN)
-	$(VVP) ./$(DEBUG_BIN)
+sim_debug: $(BUILD)/$(DEBUG_BIN)
+	$(VVP) $(BUILD)/$(DEBUG_BIN)
 
-$(DEBUG_BIN): $(DEBUG_TB) spdif_debug.v sync_2ff.v spdif_rx_probe.v \
-	jitter_mon.v spdif_tx.v
-	$(IVERILOG) -g2012 -DSIM -o $@ $(DEBUG_TB) spdif_debug.v sync_2ff.v \
-		spdif_rx_probe.v jitter_mon.v spdif_tx.v
+$(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v rtl/sync_2ff.v \
+	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
+		rtl/sync_2ff.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
 
 # ---- jitter monitor self-check (board-only observation logic) ---------------
-JITTER_TB  = tb_jitter_mon.v
+JITTER_TB  = tb/tb_jitter_mon.v
 JITTER_BIN = tb_jitter_mon
 
-sim_jitter: $(JITTER_BIN)
-	$(VVP) ./$(JITTER_BIN)
+sim_jitter: $(BUILD)/$(JITTER_BIN)
+	$(VVP) $(BUILD)/$(JITTER_BIN)
 
-$(JITTER_BIN): $(JITTER_TB) jitter_mon.v
-	$(IVERILOG) -g2012 -DSIM -o $@ $(JITTER_TB) jitter_mon.v
-
-$(SIM_BINS): tb%: $(TB) $(RTL_CORE) $(CHECK_SRC)
-	$(IVERILOG) -g2012 -DSIM -DNUM_FRAMES=200 $(DEFS_$*) -o $@ $(TB) $(RTL_CORE) $(CHECK_SRC)
+$(BUILD)/$(JITTER_BIN): $(JITTER_TB) rtl/jitter_mon.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $(JITTER_TB) rtl/jitter_mon.v
 
 # ---- Replay + VCD debug harness -------------------------------------------
 # Examples:
 #   make replay
 #   make replay REPLAY_ARGS='+vectors=audio.hex +frames=200 +trigger=frame +trigger_frame=42'
-REPLAY_TB  = replay_tb.v
+REPLAY_TB  = tb/replay_tb.v
 REPLAY_BIN = replay_tb
 REPLAY_DEF = -DAUDIO_WIDTH=16 -DI2S_DELAY=1 -DNUM_FRAMES=200
 
-replay: $(REPLAY_BIN)
-	$(VVP) ./$(REPLAY_BIN) $(REPLAY_ARGS)
+replay: $(BUILD)/$(REPLAY_BIN)
+	$(VVP) $(BUILD)/$(REPLAY_BIN) +vcd=$(BUILD)/replay.vcd $(REPLAY_ARGS)
 
-$(REPLAY_BIN): $(REPLAY_TB) $(RTL_CORE) $(CHECK_SRC)
+$(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(RTL_CORE) $(CHECK_SRC) | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $(REPLAY_TB) $(RTL_CORE) $(CHECK_SRC)
 
 synth:
@@ -120,7 +128,7 @@ synth:
 
 synth-board: $(JSON)
 
-$(JSON): $(BOARD_SRC)
+$(JSON): $(BOARD_SRC) | $(BUILD)
 	$(YOSYS) -p "read_verilog $(BOARD_SRC); synth_ecp5 -top $(TOP) -json $@"
 
 pnr: $(CFG)
@@ -149,10 +157,15 @@ test-bit: build
 test-flash: flash
 test-sram: sram
 
-clean:
-	rm -f $(SIM_BINS) $(CROSS_BINS) \
-		$(JITTER_BIN) $(DEBUG_BIN) $(REPLAY_BIN) *.vcd replay_trigger.txt
-	rm -f $(JSON) $(CFG) $(BIT)
+# Compiled unit-testbench binaries (build commands live in the unit TB scripts)
+# Note: do NOT list "tb" here - tb/ is now the testbench source directory.
+UNIT_BINS = tb_spdif_tx tb_i2s_rx tb_fifo_async
 
+clean:
+	rm -rf $(BUILD) __pycache__
+	rm -f $(UNIT_BINS) *.vcd replay_trigger.txt
+
+sim_unit:
+	@echo "Unit testbenches: $(UNIT_BINS), sim_unit_rx_probe_tb, sim_unit_sine_tb"
 .PHONY: all sim sim16 sim24 sim16d sim24d sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter replay synth synth-board pnr build flash sram \
-	program test-synth test-pnr test-bit test-flash test-sram clean
+	program test-synth test-pnr test-bit test-flash test-sram clean sim_unit
