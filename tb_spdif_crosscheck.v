@@ -100,16 +100,55 @@ module tb_spdif_crosscheck;
         .i2s_data(i2s_data), .spdif_out(gold_out)
     );
 
-    // ---- candidate: shared encoder fed by the golden capture handoff -------
+    // ---- candidate: shared encoder fed by a TB-owned capture handoff -------
     // This test isolates the encoder: both modules get the exact same parallel
-    // sample at the exact same LRCK edge, so any difference is in the encoder
-    // itself (BMC / preamble / parity / C bit), not in I2S bit capture.
-    // Golden latches sf_pending at b_rise when chan_bit == AUDIO_WIDTH-1 and
-    // hands it to its TX at the following LRCK edge. Hold cand_valid from that
-    // b_rise through the LRCK edge so spdif_tx sees it at the same posedge clk
-    // as golden's start_tx.
-    wire b_rise = bclk & ~u_gold.prev_bclk;
-    wire lr_edge_local = lrck ^ u_gold.prev_lrck;
+    // sample at the same LRCK edge, so any difference is in the encoder itself
+    // (BMC / preamble / parity / C bit), not in I2S bit capture.
+    //
+    // The handoff contract is reproduced here instead of borrowed from golden's
+    // internals: latch the last audio bit at the b_rise where chan_bit reaches
+    // AUDIO_WIDTH-1, then hold valid through the following LRCK edge. Golden is
+    // only an output reference -- no u_gold.<internal> paths are used.
+    reg tb_prev_bclk = 1'b0;
+    reg tb_prev_lrck = 1'b0;
+    reg [4:0] tb_chan_bit = 5'd0;
+    reg tb_skip_first = DELAY[0];
+    reg [WIDTH-1:0] tb_sample = {WIDTH{1'b0}};
+
+    wire tb_b_rise  =  bclk & ~tb_prev_bclk;
+    wire tb_lr_edge =  lrck ^ tb_prev_lrck;
+    wire [WIDTH-1:0] tb_sample_next =
+        (tb_chan_bit < WIDTH[4:0]) ? {tb_sample[WIDTH-2:0], i2s_data} : tb_sample;
+
+    // Mirrors golden's I2S capture counter so both encoders see the same sample
+    // in the same slot. Synchronous reset, same as golden.
+    always @(posedge clk) begin
+        if (!reset_n) begin
+            tb_prev_bclk  <= 1'b0;
+            tb_prev_lrck  <= 1'b0;
+            tb_chan_bit   <= 5'd0;
+            tb_skip_first <= DELAY[0];
+            tb_sample     <= {WIDTH{1'b0}};
+        end else begin
+            tb_prev_bclk <= bclk;
+            tb_prev_lrck <= lrck;
+            if (tb_lr_edge) begin
+                tb_chan_bit   <= 5'd0;
+                tb_skip_first <= DELAY[0];
+            end else if (tb_b_rise) begin
+                if (tb_skip_first) begin
+                    tb_skip_first <= 1'b0;
+                end else begin
+                    if (tb_chan_bit < WIDTH[4:0])
+                        tb_sample <= {tb_sample[WIDTH-2:0], i2s_data};
+                    if (tb_chan_bit == 5'd31)
+                        tb_chan_bit <= 5'd0;
+                    else
+                        tb_chan_bit <= tb_chan_bit + 5'd1;
+                end
+            end
+        end
+    end
 
     reg [WIDTH-1:0] cand_sample = {WIDTH{1'b0}};
     reg cand_valid_hold = 1'b0;
@@ -117,10 +156,10 @@ module tb_spdif_crosscheck;
         if (!reset_n) begin
             cand_sample <= {WIDTH{1'b0}};
             cand_valid_hold <= 1'b0;
-        end else if (b_rise && (u_gold.chan_bit == WIDTH[4:0] - 5'd1)) begin
-            cand_sample <= u_gold.sample_next[WIDTH-1:0];
+        end else if (tb_b_rise && (tb_chan_bit == WIDTH[4:0] - 5'd1)) begin
+            cand_sample <= tb_sample_next;
             cand_valid_hold <= 1'b1;
-        end else if (lr_edge_local) begin
+        end else if (tb_lr_edge) begin
             // Cleared after the edge; spdif_tx still sees the old high value.
             cand_valid_hold <= 1'b0;
         end

@@ -11,7 +11,7 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
 | `spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24` |
 | `i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
 | `i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
-| `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
+| `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
 | `tb.v` | self-checking testbench：獨立 BMC 解碼器，不復用 DUT 編碼邏輯 |
 | `top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
 | `pins_i5.lpf` | i5 腳位約束（輸入下拉、輸出 LVCMOS33） |
