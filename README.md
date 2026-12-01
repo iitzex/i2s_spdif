@@ -108,6 +108,7 @@ I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
 ```sh
 cd i2s_spdif
 make sim          # IP 仿真，16/24-bit × I2S_DELAY=0/1
+make sim_crosscheck # 原始 golden encoder vs 共用 spdif_tx（逐 bit 比對）
 make sim_debug    # spdif_debug 仿真（channel packing + payload 比對）
 make sim_jitter   # jitter_mon 仿真
 make synth        # IP synthesizability check
@@ -119,6 +120,11 @@ make clean        # 清除產生檔
 
 燒錄使用 `openFPGALoader -c dirtyJtag --freq=6000000`；板載 flash 為
 GigaDevice GD25Q16C（16 Mb）。
+
+目前板上狀態（2026-12-01）：程式 commit 是 `5323f91`（encoder 統一），
+但這包選擇只 commit、未燒 flash；flash 仍是上一包 `e2b68f9`。
+最後一次 `make sram` 載入的是 `5323f91` 的 bit，因此斷電重開會回到
+flash 的 `e2b68f9` 版本（音訊路徑與 JTAG layout 相同）。
 
 ## JTAG debug
 
@@ -218,6 +224,7 @@ make -B build -> IOLOGIC d20_ioff / core_clk global / critical path 仍是
 make sram     -> ch0=A5000000 ch1=5A000000 ch2=C24C0000 ch3=C3880000
                 ch4=C4000000 ch6=5A5A5A5A ch7=A5A5A5A5 (channel layout 不變)
 make flash    -> Writing 100% / Verifying write Done / Refresh: DONE
+                 （上一包 e2b68f9 的燒錄證據；5323f91 只有 SRAM + JTAG 讀值）
 make -B replay -> RESULT: PASS - frames=200 subframes=400 (內建 pattern)
 replay +vectors=audio10.hex +trigger=frame +trigger_frame=4 +post=2
               -> TRIGGER t=104655000 frame=4；RESULT: PASS；replay_trigger.txt 寫入
