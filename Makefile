@@ -9,6 +9,8 @@
 #   make sim          - Core self-checking simulation (16-bit + 24-bit)
 #   make sim_crosscheck - Golden i2s_to_spdif vs shared spdif_tx encoder
 #   make sim_debug    - Board debug block self-check (channel packing + CDC)
+#   make sim_peq      - PEQ unit checks (biquad + stereo pairing)
+#   make sim_path     - Board path helper checks (input monitor + read ctrl)
 #   make replay       - Replay I2S frames + VCD (REPLAY_ARGS=+vectors=...)
 #   make synth        - Yosys synthesizability check of the IP core
 #   make build        - Build top_i2s_spdif.bit (synth -> place & route -> pack)
@@ -33,8 +35,9 @@ CHECK_SRC = tb/bmc_check.v                     # test-only decoder, never in boa
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
 BOARD_SRC = $(RTL_CORE) rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
-	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/jitter_mon.v \
-	rtl/sync_2ff.v rtl/spdif_debug.v
+	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v \
+	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
+	rtl/jitter_mon.v rtl/sync_2ff.v rtl/spdif_debug.v
 
 BUILD = out
 JSON = $(BUILD)/$(TOP).json
@@ -96,6 +99,36 @@ $(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v rtl/sync_2ff.v \
 	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
 		rtl/sync_2ff.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
+
+# ---- PEQ biquad unit self-check --------------------------------------------
+PEQ_TB  = tb/tb_peq_biquad.v
+PEQ_BIN = tb_peq_biquad
+PEQ_STEREO_TB  = tb/tb_peq_stereo.v
+PEQ_STEREO_BIN = tb_peq_stereo
+
+sim_peq: $(BUILD)/$(PEQ_BIN) $(BUILD)/$(PEQ_STEREO_BIN)
+	$(VVP) $(BUILD)/$(PEQ_BIN)
+	$(VVP) $(BUILD)/$(PEQ_STEREO_BIN)
+
+$(BUILD)/$(PEQ_BIN): $(PEQ_TB) rtl/peq_biquad.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $(PEQ_TB) rtl/peq_biquad.v
+
+$(BUILD)/$(PEQ_STEREO_BIN): $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_biquad.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_biquad.v
+
+# ---- board path helper unit checks -----------------------------------------
+INPUT_MON_BIN = tb_i2s_input_mon
+READ_CTRL_BIN = tb_fifo_read_ctrl
+
+sim_path: $(BUILD)/$(INPUT_MON_BIN) $(BUILD)/$(READ_CTRL_BIN)
+	$(VVP) $(BUILD)/$(INPUT_MON_BIN)
+	$(VVP) $(BUILD)/$(READ_CTRL_BIN)
+
+$(BUILD)/$(INPUT_MON_BIN): tb/tb_i2s_input_mon.v rtl/i2s_input_mon.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
+
+$(BUILD)/$(READ_CTRL_BIN): tb/tb_fifo_read_ctrl.v rtl/fifo_read_ctrl.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
 # ---- jitter monitor self-check (board-only observation logic) ---------------
 JITTER_TB  = tb/tb_jitter_mon.v
@@ -167,5 +200,5 @@ clean:
 
 sim_unit:
 	@echo "Unit testbenches: $(UNIT_BINS), sim_unit_rx_probe_tb, sim_unit_sine_tb"
-.PHONY: all sim sim16 sim24 sim16d sim24d sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter replay synth synth-board pnr build flash sram \
+.PHONY: all sim sim16 sim24 sim16d sim24d sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter sim_peq sim_path replay synth synth-board pnr build flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean sim_unit

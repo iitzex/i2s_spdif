@@ -1,6 +1,11 @@
-// Independent-clock I2S -> async BRAM FIFO -> S/PDIF.
+// Independent-clock I2S -> async BRAM FIFO -> parametric EQ -> S/PDIF.
 // Output subframe rate is core_clk/128. Source Fs and output Fs must match
 // on average for FIFO level not to drift; this is not sample-rate conversion.
+//
+// This module is wiring only: i2s_rx captures, fifo_async buffers, peq_stereo
+// filters each channel, fifo_read_ctrl gates the start, and spdif_tx encodes.
+// The diagnostic counters live in i2s_input_mon (bclk) and fifo_read_ctrl
+// (core_clk) so both stay in a single clock domain.
 module i2s_spdif_fifo #(
     parameter AUDIO_WIDTH = 16,
     parameter I2S_DELAY   = 1,
@@ -49,17 +54,12 @@ module i2s_spdif_fifo #(
 
     wire [AUDIO_WIDTH-1:0] fifo_rd_data;
     wire sample_pop;
-
     wire [15:0] fifo_wr16 = (AUDIO_WIDTH == 16) ? wr_data[15:0] : wr_data[AUDIO_WIDTH-1:AUDIO_WIDTH-16];
+    wire [15:0] fifo_rd16 = fifo_rd_data[15:0];
 
-    // Write attempt while FIFO full -> sample dropped.
-    reg [3:0] wr_drop_sat = 4'd0;
-    always @(posedge bclk) begin
-        if (!wrst_n)
-            wr_drop_sat <= 4'd0;
-        else if (wr_en && fifo_full && (wr_drop_sat != 4'd15))
-            wr_drop_sat <= wr_drop_sat + 4'd1;
-    end
+    wire fifo_full;
+    wire fifo_empty;
+    wire fifo_rd_valid;
 
     fifo_async #(
         .WIDTH(16),
@@ -78,55 +78,58 @@ module i2s_spdif_fifo #(
         .empty(fifo_empty)
     );
 
-    // Read attempt while FIFO empty -> underrun.
-    reg [3:0] rd_und_sat = 4'd0;
-    always @(posedge core_clk) begin
-        if (!core_reset_n)
-            rd_und_sat <= 4'd0;
-        else if (sample_pop && fifo_empty && (rd_und_sat != 4'd15))
-            rd_und_sat <= rd_und_sat + 4'd1;
-    end
+    // ---- BCLK-domain input statistics --------------------------------------
+    wire [15:0] in_peak_pos;
+    wire [3:0]  in_clip_sat;
+    wire [3:0]  wr_drop_sat;
+    wire [3:0]  in_jump_sat;
 
-    wire [15:0] fifo_rd16 = fifo_rd_data[15:0];
+    i2s_input_mon u_input_mon (
+        .bclk(bclk),
+        .reset_n(wrst_n),
+        .wr_en(wr_en),
+        .sample(wr_data[15:0]),
+        .fifo_full(fifo_full),
+        .peak_pos(in_peak_pos),
+        .clip_sat(in_clip_sat),
+        .drop_sat(wr_drop_sat),
+        .jump_sat(in_jump_sat)
+    );
 
+    // ---- parametric EQ between the async FIFO and the S/PDIF encoder ------
+    // sample_pop fires once per subframe, so the FIFO stream is interleaved
+    // stereo: each channel is 44.1 kHz, but the strobe is 88.2 kHz.  A single
+    // shared biquad advanced on every strobe would tune as if Fs were doubled
+    // (the +3 dB point moves to 2 kHz), so use one state per channel.  The
+    // output is registered and stable for the whole subframe slot that
+    // spdif_tx latches at start_tx.
+    wire signed [15:0] sample_peq_out;
+
+    peq_stereo u_peq (
+        .clk(core_clk),
+        .reset_n(core_reset_n),
+        .sample_valid(sample_pop),
+        .sample_in(fifo_rd16),
+        .sample_out(sample_peq_out)
+    );
+
+    // ---- core-domain bootstrap gate and read statistics --------------------
     // Read/write rates are nearly equal, so at POR the FIFO is empty and
-    // spdif_tx holds its line at the first subframe boundary. Delay the first
-    // pop by 1024 core_clk (~16 samples) so a buffer exists before transmit.
-    reg [15:0] prefill_cnt = 16'd0;
-    always @(posedge core_clk) begin
-        if (!core_reset_n) prefill_cnt <= 16'd0;
-        else if (prefill_cnt != 15'd32767)
-            prefill_cnt <= prefill_cnt + 16'd1;
-    end
-    wire fifo_ready = fifo_rd_valid && (prefill_cnt >= 15'd22050);
+    // spdif_tx holds its line at the first subframe boundary.  Delay the first
+    // pop until the FIFO has had time to fill (~16 samples) so a buffer exists
+    // before transmit.
+    wire fifo_ready;
+    wire [3:0] rd_und_sat;
 
-    // ---- input diagnostics in BCLK domain ----------------------------------
-    wire signed [15:0] in_s16 = wr_data[15:0];
-    reg signed [15:0] in_prev = 16'sd0;
-    reg [15:0] in_peak_pos = 16'h8000;
-    reg [3:0] in_clip_sat = 4'd0;
-    reg [3:0] in_jump_sat = 4'd0;
-    reg signed [16:0] in_diff;
-
-    always @(posedge bclk) begin
-        if (!wrst_n) begin
-            in_prev     <= 16'sd0;
-            in_peak_pos <= 16'h8000;
-            in_clip_sat <= 4'd0;
-            in_jump_sat <= 4'd0;
-        end else if (wr_en) begin
-            if (!in_s16[15] && (in_s16 > $signed(in_peak_pos)))
-                in_peak_pos <= in_s16;
-            if (((in_s16 == 16'sd32767) || (in_s16 == -16'sd32768)) &&
-                (in_clip_sat != 4'd15))
-                in_clip_sat <= in_clip_sat + 4'd1;
-            in_diff = in_s16 - in_prev;
-            if (((in_diff > 17'sd60000) || (in_diff < -17'sd60000)) &&
-                (in_jump_sat != 4'd15))
-                in_jump_sat <= in_jump_sat + 4'd1;
-            in_prev <= in_s16;
-        end
-    end
+    fifo_read_ctrl u_read_ctrl (
+        .clk(core_clk),
+        .reset_n(core_reset_n),
+        .rd_valid(fifo_rd_valid),
+        .sample_pop(sample_pop),
+        .empty(fifo_empty),
+        .ready(fifo_ready),
+        .underrun_sat(rd_und_sat)
+    );
 
     wire [31:0] dbg_out_clip;
 
@@ -136,7 +139,7 @@ module i2s_spdif_fifo #(
         .clk(core_clk),
         .reset_n(core_reset_n),
         .sample_valid(fifo_ready),
-        .sample_in(fifo_rd16),
+        .sample_in(sample_peq_out),
         .sample_pop(sample_pop),
         .spdif_out(spdif_out),
         .dbg_out_clip(dbg_out_clip),
@@ -144,7 +147,9 @@ module i2s_spdif_fifo #(
     );
 
     // Keep each diagnostic bus in a single clock domain; spdif_debug syncs
-    // them into mclk before packing a JTAG channel.
+    // them into mclk before packing a JTAG channel.  The 8'hB1 tag loses its
+    // upper nibble in the 32-bit port; spdif_debug only uses [27:12] peak,
+    // [11:8] clip, [7:4] drop and [3:0] jump.
     assign dbg_bclk = {8'hB1, in_peak_pos[15:0],
                        in_clip_sat[3:0],
                        wr_drop_sat[3:0],

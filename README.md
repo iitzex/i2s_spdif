@@ -26,6 +26,8 @@ Colorlight i5（LFE5U-25F-6BG381C）的板級設計。
        │（同一組外部 I2S 也餵音訊路徑）
        ▼
 i2s_rx（bclk 域）→ fifo_async（BRAM 1024×16，bclk → core_clk）
+       → peq_stereo（core_clk 域：L/R 各一組 Q8.15 TDF2 biquad，
+         各以 44.1 kHz 更新；sample_pop 是 88.2 kHz 的交錯 strobe）
        → spdif_tx（core_clk 域：BMC 編碼 + 音量）→ d20_ioff（IOLOGIC）→ d20
 
 觀測（與音訊路徑隔離）：
@@ -70,7 +72,12 @@ spdif_debug（全在 mclk 域）→ jtag_debug（JTAGG hard primitive）→ host
 | --- | --- |
 | `spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24`；16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
 | `i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
-| `i2s_rx.v` / `fifo_async.v` / `i2s_spdif_fifo.v` | 板級音訊路徑（BCLK 取樣 → async BRAM FIFO → BMC 傳送） |
+| `i2s_rx.v` / `fifo_async.v` | BCLK 取樣與 async BRAM FIFO（1024×16） |
+| `i2s_spdif_fifo.v` | 板級音訊路徑接線：`i2s_rx` → `fifo_async` → `peq_stereo` → `spdif_tx`，加上跨域統計與 prefill；不含演算法 |
+| `i2s_input_mon.v` | BCLK 域輸入統計（peak / clip / drop / jump），飽和計數，只給 JTAG |
+| `fifo_read_ctrl.v` | core 域 prefill gate（`PREFILL_CYCLES`）與 underrun 計數 |
+| `peq_biquad.v` | 單聲道 biquad：TDF2、Q8.15 係數、參數化；預設 +3 dB @ 1 kHz / Q=2 / Fs≈44.1 kHz |
+| `peq_stereo.v` | 板級 PEQ 外殼：交錯 L/R 各一組獨立 `peq_biquad` 狀態，各以 44.1 kHz 更新；插在 FIFO 與 `spdif_tx` 之間。共用一組狀態會讓實際 Fs 變 88.2 kHz（+3 dB 跑到 2 kHz）並造成左右串音 |
 | `top_i2s_spdif.v` | 板級頂層：pass-through、clock/reset、audio path、debug/JTAG 接線 |
 
 ### rtl/（觀測，不影響音訊）
@@ -95,6 +102,10 @@ spdif_debug（全在 mclk 域）→ jtag_debug（JTAGG hard primitive）→ host
 | `tb_jitter_mon.v` / `rx_probe_tb.v` | `jitter_mon` / `spdif_rx_probe` 的仿真 testbench |
 | `replay_tb.v` | 文字檔回放 I2S frame + VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
 | `tb_spdif_tx.v` / `tb_i2s_rx.v` / `tb_fifo_async.v` / `sine_tb.v` | 單元 testbench（手動 iverilog 編譯，Makefile 未整合；`sine_tb` 早期測試，保留供參考） |
+| `tb_peq_biquad.v` | `peq_biquad` 單元自我檢查：impulse response（bit-exact）、穩定性、飽和；`make sim_peq` |
+| `tb_peq_stereo.v` | `peq_stereo` 自我檢查：交錯 L/R 下 1 kHz +3 dB、2 kHz 近平坦、靜音聲道無串音；`make sim_peq` |
+| `tb_i2s_input_mon.v` | `i2s_input_mon` 自我檢查：peak 只追正值、clip/jump 計數、drop 飽和；`make sim_path` |
+| `tb_fifo_read_ctrl.v` | `fifo_read_ctrl` 自我檢查：prefill gate、`rd_valid` gate、underrun 飽和；`make sim_path` |
 
 ### host/ 與根目錄
 
@@ -190,6 +201,8 @@ make sim            # IP 仿真，16/24-bit × I2S_DELAY=0/1
 make sim_crosscheck # 原始 golden encoder vs 共用 spdif_tx（逐 bit 比對）
 make sim_debug      # spdif_debug 仿真（channel packing + payload 比對）
 make sim_jitter     # jitter_mon 仿真
+make sim_peq        # peq_biquad + peq_stereo 單元測試
+make sim_path       # i2s_input_mon + fifo_read_ctrl 單元測試
 make replay         # 文字檔回放 + VCD（見下節）
 make synth          # IP synthesizability check
 make build          # 產生 out/top_i2s_spdif.bit
@@ -319,6 +332,32 @@ make -B sim_debug -> RESULT: PASS d20_got=80 mismatch=20 k_total=80
 make -B build -> IOLOGIC d20_ioff / core_clk global；core_clk fmax
                 70.73/70.08 MHz @ 12 MHz（原 42.00/44.02），critical path
                 變成 sample_gain_r -> gain -> sf_data_tx (14.27 ns)
+make sim_peq -> RESULT: PASS peq_biquad (impulse/stability/saturation)
+                RESULT: PASS peq_stereo (per-channel rate/isolation)
+make sim_path -> RESULT: PASS i2s_input_mon (peak/clip/drop/jump)
+                 RESULT: PASS fifo_read_ctrl (prefill/underrun)
+make -B build（拆模組後）-> DP16KD 1/56；MULT18X18D 8/28；
+                 TRELLIS_COMB 1664/24288；core_clk fmax 32.72 MHz PASS @12 MHz
+                 （重構前 32.74）；IOLOGIC d20_ioff 不變；critical path 30.6 ns。
+                 實際 core_clk 5.6 MHz，約 5.8x 餘量。bit SHA d34949d6…。
+板級量測（SRAM 量測版，振幅 8192、ch5 輸出峰值，含 224/256 音量）：
+  頻率     修正後量測   44.1 kHz 整數模型
+  100 Hz      7207            7207
+  500 Hz      7454            7454
+  1 kHz      10153           10153
+  2 kHz       7445            7445
+  5 kHz       7219            7219
+  -> 修正前同一路徑量到峰值在 2 kHz（10137 / +3.02 dB），1 kHz 只有 7761；
+     修正後回到 1 kHz（+3.00 dB），五點與模型逐點相符。修正後音檔加
+     100 ms 淡入以排除啟動暫態，量測值即穩態峰值。
+     拆模組後以同一量測版重跑，五點相同；有一次前三點混到外部音樂
+     （in_peak≈0x5F），重跑後恢復，與重構無關。
+make flash（重構版）-> Writing 100% / Verifying write Done / Refresh: DONE
+post-flash JTAG -> ch0=A5000000 ch1=5A000000 ch2=C24C0000 ch3=C3880000
+                   ch4=C4000000 ch5=00000000，與重構前相同；
+                   payload 7 s 播放 1 kHz：mismatch/unlock/in_clip/out_clip/
+                   wr_drop/rd_und/in_jump 全 0。b1_bad 每次 USB 串流啟動
+                   增加 2（外部 BCLK 起停），播放中維持不變。
 make sram     -> ch0/ch1/ch2/ch5/ch6/ch7 不變；ch3/ch4 的 b1 interval 偶發
                 1 次 5~7 mclk cycle glitch（新舊 bitstream 都出現過，屬啟動
                 一次性事件；d20_mismatch / unlock / rd_und 全為 0）
@@ -351,10 +390,16 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
   `bclk=clk/2` 即可得到相同時序，但未逐一量測。
 
   只觀察 BMC lock 與取樣振幅是否同量級。
+- PEQ 係數固定在 44.1 kHz 設計點；餵 48 kHz 時中心頻率會變成
+  `1 kHz × 48/44.1 ≈ 1.09 kHz`。要支援其他取樣率需重算係數。
+- `peq_stereo` 從 strobe 奇偶推導聲道，不從 FIFO 取 channel bit；
+  FIFO 掉樣本時會交換兩個「完全相同」的濾波器狀態，聽感上等價，
+  但會有一次極小的狀態暫態。
 - `d20_mismatch` 只在 decoder lock 後計數；lock 前的假 preamble 不會污染
   saturating counter，因此 reset 後的絕對值可直接判定。
 - 單元 testbench（`tb_spdif_tx` / `tb_i2s_rx` / `tb_fifo_async`）尚未整合
-  進 Makefile，需手動 `iverilog` 編譯。
+  進 Makefile，需手動 `iverilog` 編譯；`tb_peq_biquad` / `tb_peq_stereo`
+  例外，可用 `make sim_peq` / `make sim_path`。
 
 ## 附註
 

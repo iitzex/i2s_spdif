@@ -1,0 +1,74 @@
+`default_nettype none
+`timescale 1ns / 1ps
+
+// Single-channel parametric EQ: transposed direct-form II (TDF2) biquad,
+// signed fixed point.  TDF2 is chosen over direct-form I because the state
+// registers keep a Q15-scaled accumulator, which gives much lower round-off
+// noise for the near-cancelling numerator/denominator of a peaking filter.
+//
+//   y[n] = b0*x[n] + s1
+//   s1'  = b1*x[n] - a1*y[n] + s2
+//   s2'  = b2*x[n] - a2*y[n]
+//
+// Coefficients are signed 24-bit Q8.15 (actual value = coeff / 32768) and are
+// written as explicit two's-complement hex so no synthesizer needs to parse a
+// negative literal or unary minus inside a sized constant.
+//
+// Default set = RBJ "Audio EQ Cookbook" peaking EQ, +3 dB @ 1 kHz, Q = 2,
+// Fs = 44.1 kHz:
+//   b0 =  1.011964  ->  33160  (0x008188)
+//   b1 = -1.922318  -> -62991  (0xFF09F1)
+//   b2 =  0.930031  ->  30475  (0x00770B)
+//   a1 = -1.922318  -> -62991  (0xFF09F1)
+//   a2 =  0.941996  ->  30867  (0x007893)
+// Poles are at |z| = 0.9706, so the filter is stable.  Recompute the set
+// whenever Fs or the target response changes; Q15 keeps the response within
+// ~0.01 dB of the floating-point reference for this filter.
+//
+// sample_out is registered and updates on sample_valid, so the downstream
+// stage sees a stable value for the whole sample slot.
+module peq_biquad #(
+    parameter signed [23:0] B0 = 24'sh008188,  //  33160
+    parameter signed [23:0] B1 = 24'shFF09F1,  // -62991
+    parameter signed [23:0] B2 = 24'sh00770B,  //  30475
+    parameter signed [23:0] A1 = 24'shFF09F1,  // -62991
+    parameter signed [23:0] A2 = 24'sh007893   //  30867
+)(
+    input  wire               clk,
+    input  wire               reset_n,
+    input  wire               sample_valid,  // one-cycle pulse per input sample
+    input  wire signed [15:0] sample_in,
+    output reg  signed [15:0] sample_out
+);
+
+    localparam integer QSHIFT = 15;            // coefficient fractional bits
+
+    // TDF2 state accumulators, same Q15 scale as coeff*sample.
+    reg signed [39:0] s1, s2;
+
+    // y = b0*x + s1, rounded down to an integer sample, then saturated.
+    wire signed [39:0] y_acc   = sample_in * B0 + s1;
+    wire signed [39:0] y_shift = y_acc >>> QSHIFT;
+    wire signed [15:0] y_sat =
+        (y_shift > 40'sd32767)  ? 16'sd32767 :
+        (y_shift < -40'sd32768) ? -16'sd32768 :
+                                  y_shift[15:0];
+
+    // Next state.  Saturation is applied to y, so the feedback loop stays
+    // bounded even when the input over-drives the filter.
+    wire signed [39:0] s1_next = sample_in * B1 - y_sat * A1 + s2;
+    wire signed [39:0] s2_next = sample_in * B2 - y_sat * A2;
+
+    always @(posedge clk) begin
+        if (!reset_n) begin
+            s1         <= 40'sd0;
+            s2         <= 40'sd0;
+            sample_out <= 16'sd0;
+        end else if (sample_valid) begin
+            s1         <= s1_next;
+            s2         <= s2_next;
+            sample_out <= y_sat;
+        end
+    end
+
+endmodule
