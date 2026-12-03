@@ -10,14 +10,21 @@ module spdif_tx #(
     parameter VOLUME_GAIN_Q8 = 256,  // 256=100%; 230=~90%; 224=87.5% (3-bit); 205=80%
     // Board path keeps 0. The I2S IP wrapper hands off one slot earlier on
     // right subframes; mode 1 reproduces that original bitstream exactly.
-    parameter integer C_FRAME_MODE = 0
+    parameter integer C_FRAME_MODE = 0,
+    // 0: subframe channel uses the free-running `channel` counter (original
+    //    behavior, used by the I2S IP wrapper).  1: subframe channel, preamble
+    //    and C-bit follow the `sample_ch` of the word actually being sent
+    //    (board path), so an extra upstream pipeline stage cannot swap L/R.
+    parameter integer CHANNEL_FROM_SAMPLE = 0
 )(
     input  wire [AUDIO_WIDTH-1:0] sample_in,
     input  wire             sample_valid,
+    input  wire             sample_ch,    // channel of sample_in: 0=left, 1=right
     input  wire             clk,
     input  wire             reset_n,
     output wire             sample_pop,
     output reg              spdif_out,
+    output wire             underrun,     // subframe started but no fresh sample
     output wire [31:0]      dbg_out_clip,
     output wire [15:0]      dbg_packed_sample  // observation: packed 16-bit payload
 );
@@ -40,10 +47,21 @@ module spdif_tx #(
     // sample instead of holding the BMC line. A held line loses S/PDIF
     // framing and is audible as a click; a repeated sample is not.
     reg [AUDIO_WIDTH-1:0] last_sample = {AUDIO_WIDTH{1'b0}};
+    reg                   last_ch     = 1'b0;
     wire tx_valid = sample_valid || tx_active;
     wire [AUDIO_WIDTH-1:0] tx_sample = sample_valid ? sample_in : last_sample;
     wire start_tx = tx_valid && (half_cnt == 6'd0);
     assign sample_pop = sample_valid && (half_cnt == 6'd0);
+
+    // A subframe started but no fresh sample was available: elastic repeat.
+    // This is the real underrun event (distinct from sample_pop, which only
+    // fires when a fresh sample IS available).
+    assign underrun = (half_cnt == 6'd0) && tx_active && !sample_valid;
+
+    // Channel of the word being sent on this subframe.  CHANNEL_FROM_SAMPLE=1
+    // takes it from the sample itself; otherwise the free-running counter.
+    wire tx_ch = sample_valid ? sample_ch : last_ch;
+    wire cur_ch = (CHANNEL_FROM_SAMPLE != 0) ? tx_ch : channel;
 
     // ---- payload packing (16-bit gain / 24-bit AUX) ------------------------
     wire [19:0] audio20;   // subframe bits 23..4
@@ -101,7 +119,7 @@ module spdif_tx #(
     // wrapper, which computes sf_pending one BCLK slot before its TX handoff.
     reg c_subframe_channel;
     always @(posedge clk)
-        if (start_tx) c_subframe_channel <= channel;
+        if (start_tx) c_subframe_channel <= cur_ch;
 
     wire [7:0] c_frame = (C_FRAME_MODE == 0) ? frame_cnt :
                          (c_subframe_channel ? (frame_cnt - 8'd1) : frame_cnt);
@@ -111,7 +129,7 @@ module spdif_tx #(
     wire [27:0] sf_base = {1'b0, c_bit, 2'b00, audio20, aux};
 
     wire [2:0] start_pre =
-        (channel == 1'b1) ? PRE_Y :
+        (cur_ch == 1'b1) ? PRE_Y :
         ((frame_cnt == 8'd0) ? PRE_Z : PRE_X);
 
     reg [7:0] pre_pattern;
@@ -148,6 +166,7 @@ module spdif_tx #(
             channel    <= 1'b0;
             tx_active  <= 1'b0;
             last_sample <= {AUDIO_WIDTH{1'b0}};
+            last_ch    <= 1'b0;
             spdif_out  <= 1'b0;
         end else if (start_tx) begin
             // First half-cell of preamble. rd_data from FIFO is valid next cycle.
@@ -156,11 +175,12 @@ module spdif_tx #(
             spdif_out <= pre_pattern_start[3'd7] ^ line_state;
             line_state <= pre_pattern_start[3'd7] ^ line_state;
             last_sample <= tx_sample;
+            last_ch    <= cur_ch;
             tx_active <= 1'b1;
             half_cnt  <= 6'd1;
 
             channel <= ~channel;
-            if (channel == 1'b1) begin
+            if (cur_ch == 1'b1) begin
                 if (frame_cnt == 8'd191)
                     frame_cnt <= 8'd0;
                 else

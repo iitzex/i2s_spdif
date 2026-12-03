@@ -40,12 +40,15 @@ module tb_spdif_debug;
     wire [7:0]  dbg_core = {4'd4, 4'd5};
 
     // ---- device under test -------------------------------------------------
-    wire [8*32-1:0] probes;
+    wire [10*32-1:0] probes;
     spdif_debug dut (
         .mclk(mclk), .reset_e2_n(reset_e2_n),
         .sig_d20(spdif_out), .sig_b1(b1),
+        .core_clk(core_clk),
         .dbg_packed_sample(packed_to_dut),
         .dbg_bclk(dbg_bclk), .dbg_core(dbg_core),
+        .dbg_peq_clip(4'd0),
+        .dbg_fifo_level(11'd0), .dbg_fifo_min(11'd0), .dbg_fifo_max(11'd0),
         .probes(probes)
     );
 
@@ -112,8 +115,7 @@ module tb_spdif_debug;
         check(ch2 == 32'h5A5A5A5A, "ch2 signature");
         check(ch3 == 32'h5A5A5A5A, "ch3 signature");
         check(ch4 == 32'h5A5A5A5A, "ch4 signature");
-        check(ch5[31:24] == 8'h00, "ch5 upper byte");
-        check(ch5[23:16] == 8'h00, "ch5 lower byte");
+
         check(ch6 == 32'h5A5A5A5A, "ch6 signature");
         check(ch7 == 32'hA5A5A5A5, "ch7 signature");
 

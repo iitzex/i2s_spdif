@@ -1,19 +1,14 @@
-// Unit testbench for fifo_read_ctrl.
+// Unit testbench for fifo_read_ctrl (level-based prefill, P1-1).
 //
-// Uses a short prefill window (8 cycles) and counter stop (16) so the test is
-// fast.  Checks:
-//   1. ready is low until the prefill counter reaches PREFILL_CYCLES.
+// Uses short prefill/underfill thresholds (8/4) and counter stop (16) so the
+// test is fast.  Checks:
+//   1. ready is low until rd_level reaches PREFILL_WORDS.
 //   2. ready follows rd_valid combinationally.
-//   3. the underrun counter ignores pops while the FIFO is not empty and
-//      saturates at 15.
+//   3. ready drops (re-prefills) when rd_level falls below UNDERFILL_WORDS.
+//   4. `rd_und` counts real tx_underrun events, saturates at 15, and does NOT
+//      count sample_pop-with-empty or sample_pop-when-not-empty.
 //
-// Build/run manually:
-//   iverilog -g2012 -o out/tb_fifo_read_ctrl tb/tb_fifo_read_ctrl.v \
-//       rtl/fifo_read_ctrl.v
-//   vvp out/tb_fifo_read_ctrl
-// or `make sim_path`.
-
-`timescale 1ns/1ps
+// `timescale 1ns/1ps
 `default_nettype none
 
 module tb_fifo_read_ctrl;
@@ -22,13 +17,19 @@ module tb_fifo_read_ctrl;
     reg        rd_valid = 1'b0;
     reg        sample_pop = 1'b0;
     reg        empty = 1'b0;
+    reg        tx_underrun = 1'b0;
+    reg [10:0] rd_level = 11'd0;
     wire       ready;
     wire [3:0] underrun_sat;
+    wire [10:0] level_min;
+    wire [10:0] level_max;
 
     always #5 clk = ~clk;
 
     fifo_read_ctrl #(
-        .PREFILL_CYCLES(16'd8),
+        .ADDR_W(10),
+        .PREFILL_WORDS(8),
+        .UNDERFILL_WORDS(4),
         .COUNTER_STOP(16'd16)
     ) dut (
         .clk(clk),
@@ -36,8 +37,12 @@ module tb_fifo_read_ctrl;
         .rd_valid(rd_valid),
         .sample_pop(sample_pop),
         .empty(empty),
+        .tx_underrun(tx_underrun),
+        .rd_level(rd_level),
         .ready(ready),
-        .underrun_sat(underrun_sat)
+        .underrun_sat(underrun_sat),
+        .level_min(level_min),
+        .level_max(level_max)
     );
 
     integer errors = 0;
@@ -56,8 +61,9 @@ module tb_fifo_read_ctrl;
     endtask
 
     initial begin
-        // Reset: ready low even with rd_valid high.
+        // Reset: ready low even with rd_valid high and full FIFO.
         rd_valid = 1'b1;
+        rd_level = 11'd0;          // empty during reset
         repeat (3) @(posedge clk);
         #1;
         check("ready during reset", ready, 0);
@@ -66,55 +72,65 @@ module tb_fifo_read_ctrl;
         @(negedge clk);
         reset_n = 1'b1;
 
-        // Seven cycles: one short of the prefill window.
-        for (i = 0; i < 7; i = i + 1) begin
-            @(posedge clk);
-            #1;
-            if (ready) begin
-                $display("ERROR ready asserted early at cycle %0d", i + 1);
-                errors = errors + 1;
-            end
-        end
+        // ---- level-based prefill ------------------------------------------
+        // not prefilled yet (just came out of reset); need rd_level >= 8
+        @(negedge clk); rd_level = 11'd0;  #1; check("ready level0", ready, 0);
+        @(negedge clk); rd_level = 11'd7;  #1; check("ready level7 (<PREFILL)", ready, 0);
+        @(posedge clk); #1; check("still not prefilled at level7", ready, 0);
+        @(negedge clk); rd_level = 11'd8;  #1;
+        @(posedge clk); #1; check("ready at PREFILL_WORDS=8", ready, 1);
 
-        // Eighth cycle reaches PREFILL_CYCLES.
-        @(posedge clk);
-        #1;
-        check("ready at prefill", ready, 1);
+        // ready follows rd_valid
+        @(negedge clk); rd_valid = 1'b0; #1; check("ready without rd_valid", ready, 0);
+        rd_valid = 1'b1; #1; check("ready with rd_valid", ready, 1);
 
-        // Half of the gate is rd_valid.
-        @(negedge clk);
-        rd_valid = 1'b0;
-        #1;
-        check("ready without rd_valid", ready, 0);
-        rd_valid = 1'b1;
-        #1;
-        check("ready with rd_valid", ready, 1);
+        // ---- underfill: drop below UNDERFILL -> re-prefill ----------------
+        @(negedge clk); rd_level = 11'd3;  #1;  // <4
+        @(posedge clk); #1; check("re-prefill when level<UNDERFILL", ready, 0);
+        // must climb back to PREFILL_WORDS to re-arm
+        @(negedge clk); rd_level = 11'd5;  #1;
+        @(posedge clk); #1; check("not ready until PREFILL again", ready, 0);
+        @(negedge clk); rd_level = 11'd8;  #1;
+        @(posedge clk); #1; check("re-armed at PREFILL", ready, 1);
 
+        // ---- underrun ------------------------------------------------------
         // Pops without an empty FIFO must not count as underruns.
-        sample_pop = 1'b1;
-        empty      = 1'b0;
-        repeat (3) @(posedge clk);
-        #1;
+        sample_pop = 1'b1; empty = 1'b0; tx_underrun = 1'b0;
+        repeat (3) @(posedge clk); #1;
         check("no underrun when not empty", underrun_sat, 0);
 
-        // Empty FIFO pops count up and saturate at 15.
+        // sample_pop alone must NOT count; sample_pop implies !empty in real
+        // wiring.  Only tx_underrun counts.  `empty` alone doesn't count.
         empty = 1'b1;
+        repeat (3) @(posedge clk); #1;
+        check("no underrun without tx_underrun", underrun_sat, 0);
+
+        // Real underrun events count up and saturate at 15.
+        tx_underrun = 1'b1;
         for (i = 0; i < 20; i = i + 1) begin
-            @(posedge clk);
-            #1;
+            @(posedge clk); #1;
             exp = (i + 1 > 15) ? 15 : i + 1;
             if (underrun_sat !== exp[3:0]) begin
-                $display("ERROR underrun[%0d]: got %0d expected %0d",
-                         i, underrun_sat, exp);
+                $display("ERROR underrun[%0d]: got %0d expected %0d", i, underrun_sat, exp);
                 errors = errors + 1;
             end
         end
         check("underrun saturates", underrun_sat, 15);
 
+        // ---- P2-2 level min/max telemetry ----------------------------
+        // we visited levels 0,7,8,3,5,8 (and 100...no, reset cleared), max=8,min=0
+        if (level_max !== 11'd8) begin
+            $display("ERROR level_max got %0d expected 8", level_max); errors=errors+1;
+        end
+        if (level_min !== 11'd0) begin
+            $display("ERROR level_min got %0d expected 0", level_min); errors=errors+1;
+        end
+
         if (errors == 0)
-            $display("RESULT: PASS fifo_read_ctrl (prefill/underrun)");
+            $display("RESULT: PASS fifo_read_ctrl (level-prefill/underrun/telemetry)");
         else
             $display("RESULT: FAIL fifo_read_ctrl errors=%0d", errors);
         $finish;
     end
 endmodule
+`default_nettype wire

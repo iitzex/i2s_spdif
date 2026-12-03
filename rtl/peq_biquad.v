@@ -38,7 +38,8 @@ module peq_biquad #(
     input  wire               reset_n,
     input  wire               sample_valid,  // one-cycle pulse per input sample
     input  wire signed [15:0] sample_in,
-    output reg  signed [15:0] sample_out
+    output reg  signed [15:0] sample_out,
+    output reg  [3:0]         clip_sat    // saturation events, saturate at 15
 );
 
     localparam integer QSHIFT = 15;            // coefficient fractional bits
@@ -46,9 +47,12 @@ module peq_biquad #(
     // TDF2 state accumulators, same Q15 scale as coeff*sample.
     reg signed [39:0] s1, s2;
 
-    // y = b0*x + s1, rounded down to an integer sample, then saturated.
+    // y = b0*x + s1, rounded to nearest integer sample, then saturated.
+    // P1-2: add half-LSB (1 << (QSHIFT-1)) before the arithmetic shift to
+    // round instead of truncating toward -inf; saturation is unchanged.
     wire signed [39:0] y_acc   = sample_in * B0 + s1;
-    wire signed [39:0] y_shift = y_acc >>> QSHIFT;
+    wire signed [39:0] y_round = y_acc + (40'sd1 << (QSHIFT-1));
+    wire signed [39:0] y_shift = y_round >>> QSHIFT;
     wire signed [15:0] y_sat =
         (y_shift > 40'sd32767)  ? 16'sd32767 :
         (y_shift < -40'sd32768) ? -16'sd32768 :
@@ -59,15 +63,23 @@ module peq_biquad #(
     wire signed [39:0] s1_next = sample_in * B1 - y_sat * A1 + s2;
     wire signed [39:0] s2_next = sample_in * B2 - y_sat * A2;
 
+    // real clipping event: shifted accumulator outside signed 16-bit range.
+    // (Rounding applied before the shift can push a borderline value to
+    //  +/-full-scale; that is a real saturation, so it counts.)
+    wire clip_event = (y_shift > 40'sd32767) || (y_shift < -40'sd32768);
+
     always @(posedge clk) begin
         if (!reset_n) begin
             s1         <= 40'sd0;
             s2         <= 40'sd0;
             sample_out <= 16'sd0;
+            clip_sat   <= 4'd0;
         end else if (sample_valid) begin
             s1         <= s1_next;
             s2         <= s2_next;
             sample_out <= y_sat;
+            if (clip_event && (clip_sat != 4'd15))
+                clip_sat <= clip_sat + 4'd1;
         end
     end
 

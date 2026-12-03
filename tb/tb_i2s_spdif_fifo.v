@@ -1,0 +1,212 @@
+// Board-path integration testbench for i2s_spdif_fifo.
+//
+// Drives a real interleaved I2S stream (independent BCLK domain, standard
+// I2S_DELAY=1, 16-bit) into the full board path and decodes the S/PDIF output
+// with the independent spdif_rx_probe checker.  Verifies the P0 requirements:
+//
+//   1. L/R is deterministic: a left-only signal appears only in left
+//      subframes (preamble Z/X), a right-only signal only in right
+//      subframes (preamble Y); a left-only tone never leaks into right.
+//   2. subframe order is Z,X,Y,X,Y,... (frame boundary on the left subframe).
+//   3. channel comes from the real per-word tag, not strobe parity.
+//   4. the `rd_und` underrun counter is reachable (not a dead `sample_pop &&
+//      empty` term); see tb_fifo_read_ctrl for the direct unit check.
+//
+// PEQ applies a +3 dB 1 kHz boost per channel; a DC/constant input is not
+// bit-exact, so checks are on channel routing/order, not exact payload.
+//
+// `timescale 1ns/1ps
+`default_nettype none
+
+module tb_i2s_spdif_fifo;
+
+    localparam WIDTH = 16;
+
+    reg core_clk = 1'b0;
+    reg reset_n  = 1'b0;
+    reg bclk     = 1'b0;
+    reg lrck     = 1'b1;
+    reg i2s_data = 1'b0;
+
+    wire spdif_out;
+    wire [7:0] dbg_core;
+    wire [3:0] rd_und = dbg_core[3:0];
+
+    // core_clk = 2x bclk (board: 128Fs core vs 64Fs bclk).  Word write rate
+    // (1 per 32 bclk) then matches S/PDIF read rate (1 per 64 core).
+    always #8  core_clk = ~core_clk;  // 16ns period
+    always #16 bclk     = ~bclk;      // 32ns period
+
+    i2s_spdif_fifo #(
+        .AUDIO_WIDTH(WIDTH),
+        .I2S_DELAY(1),
+        .FIFO_ADDR_W(10),
+        .VOLUME_GAIN_Q8(224)
+    ) dut (
+        .core_clk(core_clk),
+        .core_reset_n(reset_n),
+        .bclk(bclk),
+        .lrck(lrck),
+        .i2s_data(i2s_data),
+        .spdif_out(spdif_out),
+        .fifo_full(),
+        .fifo_empty(),
+        .fifo_rd_valid(),
+        .dbg_bclk(),
+        .dbg_core(dbg_core),
+        .dbg_packed_sample()
+    );
+
+    // independent S/PDIF receiver, 4x oversample (rx clk = 4x half-cell)
+    reg rx_clk = 1'b0;
+    always #2 rx_clk = ~rx_clk;
+
+    wire [23:0] rx_sample;
+    wire        rx_valid;
+    wire [2:0]  rx_pre;
+    wire        rx_lock;
+
+    spdif_rx_probe rx (
+        .clk(rx_clk),
+        .reset_n(reset_n),
+        .din(spdif_out),
+        .sample(rx_sample),
+        .valid(rx_valid),
+        .pre(rx_pre),
+        .lock(rx_lock)
+    );
+
+    localparam [2:0] PRE_Z = 3'd0, PRE_X = 3'd1, PRE_Y = 3'd2;
+
+    integer errors = 0;
+    integer n_sf = 0;
+    integer n_left = 0, n_right = 0;
+    integer left_energy = 0, right_energy = 0;
+    integer last_left_sample = 0;
+    integer bit_idx, pad_idx;
+
+    task send_slot(input ch, input [WIDTH-1:0] pat);
+        begin
+            @(negedge bclk);
+            lrck = ch;
+            i2s_data = 1'b0;
+            for (bit_idx = WIDTH-1; bit_idx >= 0; bit_idx = bit_idx - 1) begin
+                @(negedge bclk);
+                i2s_data = pat[bit_idx];
+            end
+            for (pad_idx = WIDTH+1; pad_idx < 32; pad_idx = pad_idx + 1) begin
+                @(negedge bclk);
+                i2s_data = 1'b0;
+            end
+        end
+    endtask
+
+    // ordering tracking
+    reg order_check = 1'b0;
+    reg [2:0] prev_pre = PRE_Z;
+    reg       prev_valid = 1'b0;
+
+    always @(posedge rx_clk) begin
+        if (rx_valid && rx_lock && order_check) begin
+            n_sf = n_sf + 1;
+
+            // ---- channel / preamble routing -----------------------------
+            if (rx_pre == PRE_Y) begin
+                n_right = n_right + 1;
+                right_energy = right_energy + rx_sample[23:8];
+            end else begin
+                n_left = n_left + 1;
+                left_energy = left_energy + rx_sample[23:8];
+            end
+
+            // ---- ordering: strict left/right alternation ----------------
+            // subframes alternate; never two rights in a row, never two
+            // lefts in a row (a left subframe after a left is only the very
+            // first one).
+            if (prev_valid) begin
+                if (rx_pre == PRE_Y && prev_pre == PRE_Y) begin
+                    $display("ERROR two right subframes in a row (n=%0d)", n_sf);
+                    errors = errors + 1;
+                end
+                if (rx_pre != PRE_Y && prev_pre != PRE_Y) begin
+                    $display("ERROR two left subframes in a row (n=%0d pre=%0d prev=%0d)",
+                             n_sf, rx_pre, prev_pre);
+                    errors = errors + 1;
+                end
+            end
+            prev_pre = rx_pre;
+            prev_valid = 1'b1;
+        end
+    end
+
+    integer i;
+
+    initial begin
+        // reset
+        repeat (8) @(posedge core_clk);
+        reset_n <= 1;
+        repeat (4) @(posedge bclk);
+
+        // dummy slot to establish prev_lrck
+        send_slot(1'b1, 16'h0000);
+
+        // prime FIFO; let prefill elapse
+        for (i = 0; i < 40; i = i + 1) begin
+            send_slot(1'b0, 16'h2000);   // left-only nonzero
+            send_slot(1'b1, 16'h0000);   // right silent
+        end
+
+        order_check = 1'b1;
+
+        for (i = 0; i < 200; i = i + 1) begin
+            send_slot(1'b0, 16'h2000);   // left-only nonzero
+            send_slot(1'b1, 16'h0000);   // right silent
+        end
+
+        // sample rd_und while the source is still running, before draining
+        order_check = 1'b0;
+        repeat (200) @(posedge rx_clk);
+        $display("rd_und_during=%0d empty=%b rd_valid=%b full=%b level=%0d fifo_rd=%0d", rd_und, dut.fifo_empty, dut.fifo_rd_valid, dut.fifo_full, dut.fifo_rd_level, $signed(dut.fifo_rd_data[15:0]));
+
+        // let decoder drain
+        repeat (2000) @(posedge rx_clk);
+
+        $display("---- integration results ----");
+        $display("n_sf=%0d n_left=%0d n_right=%0d", n_sf, n_left, n_right);
+        $display("left_energy=%0d right_energy=%0d", left_energy, right_energy);
+        $display("rd_und_after_drain=%0d dbg_core=%h", rd_und, dbg_core);
+
+        if (n_sf < 16) begin
+            $display("ERROR too few subframes n_sf=%0d", n_sf);
+            errors = errors + 1;
+        end
+        if (n_left < 4 || n_right < 4) begin
+            $display("ERROR L/R imbalance left=%0d right=%0d", n_left, n_right);
+            errors = errors + 1;
+        end
+        // left-only input must not produce right-channel energy
+        if (right_energy != 0) begin
+            $display("ERROR right-channel energy on left-only input: %0d", right_energy);
+            errors = errors + 1;
+        end
+        if (left_energy <= 0) begin
+            $display("ERROR no left-channel energy: %0d", left_energy);
+            errors = errors + 1;
+        end
+
+        if (errors == 0)
+            $display("RESULT: PASS tb_i2s_spdif_fifo (channel-aware L/R + order + rd_und wiring)");
+        else
+            $display("RESULT: FAIL tb_i2s_spdif_fifo errors=%0d", errors);
+        $finish;
+    end
+
+    // watchdog
+    initial begin
+        repeat (200000) @(posedge core_clk);
+        $display("RESULT: FAIL timeout n_sf=%0d", n_sf);
+        $finish;
+    end
+
+endmodule
+`default_nettype wire

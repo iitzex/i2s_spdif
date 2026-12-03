@@ -25,26 +25,56 @@ module spdif_debug (
 
     input  wire       sig_d20,        // spdif_out before the d20 IOFF
     input  wire       sig_b1,         // external BCLK
+    input  wire       core_clk,       // core_clk source domain (dbg_core/packed/peq_clip)
     input  wire [15:0] dbg_packed_sample, // core_clk domain, ~stable per subframe
     input  wire [31:0] dbg_bclk,      // bclk-domain diagnostics
     input  wire [7:0]  dbg_core,      // core_clk-domain diagnostics
-    output wire [8*32-1:0] probes
+    input  wire [3:0]  dbg_peq_clip,  // core_clk-domain PEQ saturation
+    input  wire [10:0] dbg_fifo_level,// core_clk-domain FIFO occupancy
+    input  wire [10:0] dbg_fifo_min,  // core_clk-domain FIFO level min
+    input  wire [10:0] dbg_fifo_max,  // core_clk-domain FIFO level max
+    output wire [10*32-1:0] probes
 );
 
 // ---- external-label diagnostics, synchronized into mclk ------------------
 wire [31:0] dbg_bclk_sync;
 wire [7:0]  dbg_core_sync;
+wire [3:0]  dbg_peq_clip_sync;
 wire [15:0] tx_exp_sync;
+wire [10:0] dbg_fifo_level_sync;
+wire [10:0] dbg_fifo_min_sync;
+wire [10:0] dbg_fifo_max_sync;
 
-sync_2ff #(.WIDTH(32)) u_sync_bclk (
-    .clk(mclk), .rst_n(reset_e2_n), .din(dbg_bclk), .dout(dbg_bclk_sync)
+// P2-1 atomic snapshot-CDC instead of independent per-bit sync_2ff.
+// dbg_bclk source = external BCLK; dbg_core/peq_clip/packed source = core_clk.
+cdc_snapshot #(.WIDTH(32)) u_sync_bclk (
+    .src_clk(sig_b1), .src_rst_n(reset_e2_n), .din(dbg_bclk),
+    .dst_clk(mclk),   .dst_rst_n(reset_e2_n), .dout(dbg_bclk_sync)
 );
-sync_2ff #(.WIDTH(8)) u_sync_core (
-    .clk(mclk), .rst_n(reset_e2_n), .din(dbg_core), .dout(dbg_core_sync)
+cdc_snapshot #(.WIDTH(8)) u_sync_core (
+    .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_core),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_core_sync)
 );
-sync_2ff #(.WIDTH(16)) u_sync_packed (
-    .clk(mclk), .rst_n(reset_e2_n),
-    .din(dbg_packed_sample), .dout(tx_exp_sync)
+cdc_snapshot #(.WIDTH(4)) u_sync_peq_clip (
+    .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_peq_clip),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_peq_clip_sync)
+);
+cdc_snapshot #(.WIDTH(16)) u_sync_packed (
+    .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_packed_sample),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(tx_exp_sync)
+);
+// P2-1 snapshot-CDC for multi-bit FIFO level telemetry (core_clk -> mclk).
+cdc_snapshot #(.WIDTH(11)) u_sync_fifo_level (
+    .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_fifo_level),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_fifo_level_sync)
+);
+cdc_snapshot #(.WIDTH(11)) u_sync_fifo_min (
+    .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_fifo_min),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_fifo_min_sync)
+);
+cdc_snapshot #(.WIDTH(11)) u_sync_fifo_max (
+    .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_fifo_max),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_fifo_max_sync)
 );
 
 // ---- d20 payload integrity ---------------------------------------------
@@ -112,12 +142,15 @@ wire [31:0] probe_ch1 = {8'h5A, 4'b0000,
 wire [31:0] probe_ch2 = d20_jitter_stat;
 wire [31:0] probe_ch3 = b1_jitter_stat;
 wire [31:0] probe_ch4 = jitter_bad_stat;
-wire [31:0] probe_ch5 = {8'h00, 8'h00}; // placeholder: no K18 fields
+wire [31:0] probe_ch5 = {16'hC5, 4'h0, dbg_peq_clip_sync, 4'h0, 4'h0}; // PEQ clip
 wire [31:0] probe_ch6 = 32'h5A5A5A5A;
 wire [31:0] probe_ch7 = 32'hA5A5A5A5;
+// P2-2 FIFO level telemetry (P2-1 snapshot-CDC)
+wire [31:0] probe_ch8 = {8'hF1, 1'b0, dbg_fifo_min_sync[10:0], 1'b0, dbg_fifo_max_sync[10:0]}; // min/max
+wire [31:0] probe_ch9 = {8'hF2, 5'h0, dbg_fifo_level_sync[10:0], 8'h00};                       // level
 
 assign probes = {
-    probe_ch7, probe_ch6, probe_ch5, probe_ch4,
+    probe_ch9, probe_ch8, probe_ch7, probe_ch6, probe_ch5, probe_ch4,
     probe_ch3, probe_ch2, probe_ch1, probe_ch0
 };
 

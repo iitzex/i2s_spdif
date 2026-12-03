@@ -37,7 +37,7 @@ LPF      = pins_i5.lpf
 BOARD_SRC = $(RTL_CORE) rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v \
 	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
-	rtl/jitter_mon.v rtl/sync_2ff.v rtl/spdif_debug.v
+	rtl/jitter_mon.v rtl/sync_2ff.v rtl/spdif_debug.v rtl/cdc_snapshot.v
 
 BUILD = out
 JSON = $(BUILD)/$(TOP).json
@@ -66,8 +66,8 @@ CROSS_DEFS_24  = -DAUDIO_WIDTH=24 -DI2S_DELAY=0
 CROSS_DEFS_16d = -DAUDIO_WIDTH=16 -DI2S_DELAY=1
 CROSS_DEFS_24d = -DAUDIO_WIDTH=24 -DI2S_DELAY=1
 
-sim: sim16 sim24 sim16d sim24d
-	@echo "ALL SIMS PASS (16/24-bit, delay=0 and delay=1)"
+sim: sim16 sim24 sim16d sim24d sim_board sim_cdc
+	@echo "ALL SIMS PASS (16/24-bit, delay=0 and delay=1, board-path)"
 
 sim16 sim24 sim16d sim24d: sim%: $(BUILD)/tb%
 	$(VVP) $(BUILD)/tb$*
@@ -98,7 +98,7 @@ sim_debug: $(BUILD)/$(DEBUG_BIN)
 $(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v rtl/sync_2ff.v \
 	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
-		rtl/sync_2ff.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
+		rtl/sync_2ff.v rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
 
 # ---- PEQ biquad unit self-check --------------------------------------------
 PEQ_TB  = tb/tb_peq_biquad.v
@@ -128,6 +128,40 @@ $(BUILD)/$(INPUT_MON_BIN): tb/tb_i2s_input_mon.v rtl/i2s_input_mon.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
 $(BUILD)/$(READ_CTRL_BIN): tb/tb_fifo_read_ctrl.v rtl/fifo_read_ctrl.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
+
+# ---- board-path integration self-check -------------------------------------
+BOARD_TB  = tb/tb_i2s_spdif_fifo.v
+BOARD_BIN = tb_i2s_spdif_fifo
+
+sim_board: $(BUILD)/$(BOARD_BIN)
+	$(VVP) $(BUILD)/$(BOARD_BIN)
+
+$(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(RTL_CORE) rtl/i2s_rx.v rtl/fifo_async.v \
+	rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
+
+# ---- P3-2 (A) 24-bit capture -> top16 + PEQ + out16 + gain224 --------------
+P32_TB  = tb/tb_p3_24bit_capture.v
+P32_BIN = tb_p3_24bit_capture
+
+sim_p3_2a: $(BUILD)/$(P32_BIN)
+	$(VVP) $(BUILD)/$(P32_BIN)
+
+$(BUILD)/$(P32_BIN): $(P32_TB) $(RTL_CORE) rtl/i2s_rx.v rtl/fifo_async.v \
+	rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
+
+# ---- P2-1 CDC snapshot self-check ------------------------------------------
+CDC_TB  = tb/tb_cdc_snapshot.v
+CDC_BIN = tb_cdc_snapshot
+
+sim_cdc: $(BUILD)/$(CDC_BIN)
+	$(VVP) $(BUILD)/$(CDC_BIN)
+
+$(BUILD)/$(CDC_BIN): $(CDC_TB) rtl/cdc_snapshot.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
 # ---- jitter monitor self-check (board-only observation logic) ---------------

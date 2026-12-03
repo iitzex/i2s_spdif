@@ -16,7 +16,8 @@ module fifo_async #(
     input  wire              rd_en,
     output reg  [WIDTH-1:0]  rd_data,
     output wire              rd_valid,
-    output wire              empty
+    output wire              empty,
+    output wire [ADDR_W:0]   rd_level   // occupancy in read domain (words)
 );
 
     localparam DEPTH = (1 << ADDR_W);
@@ -42,6 +43,16 @@ module fifo_async #(
                                    rd_ptr_gray_sync[ADDR_W-2:0]});
     assign empty = (rd_ptr_gray == wr_ptr_gray_sync);
     assign rd_valid = !empty;
+
+    // synchronized write pointer in binary (read domain)
+    reg [ADDR_W:0] wr_ptr_bin_sync;
+    integer gi;
+    always @* begin
+        wr_ptr_bin_sync[ADDR_W] = wr_ptr_gray_sync[ADDR_W];
+        for (gi = ADDR_W-1; gi >= 0; gi = gi - 1)
+            wr_ptr_bin_sync[gi] = wr_ptr_bin_sync[gi+1] ^ wr_ptr_gray_sync[gi];
+    end
+    assign rd_level = wr_ptr_bin_sync - rd_ptr_bin;
 
     always @(posedge wclk) begin
         if (!wrst_n) begin

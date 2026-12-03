@@ -28,8 +28,10 @@ module tb_peq_stereo;
     reg               clk = 1'b0;
     reg               reset_n = 1'b0;
     reg               sample_valid = 1'b0;
+    reg               sample_ch = 1'b0;
     reg  signed [15:0] sample_in = 16'sd0;
     wire signed [15:0] sample_out;
+    wire              sample_ch_out;
 
     always #5 clk = ~clk;
 
@@ -37,19 +39,23 @@ module tb_peq_stereo;
         .clk(clk),
         .reset_n(reset_n),
         .sample_valid(sample_valid),
+        .sample_ch(sample_ch),
         .sample_in(sample_in),
-        .sample_out(sample_out)
+        .sample_out(sample_out),
+        .sample_ch_out(sample_ch_out)
     );
 
     integer errors = 0;
 
     // Apply one interleaved word.  Drive on negedge to avoid a race with the
     // DUT posedge; sample_out is updated by the enabled filter and selected by
-    // the wrapper mux when this task returns.
-    task automatic push(input signed [15:0] x);
+    // the wrapper mux when this task returns.  `ch` is the real per-word
+    // channel tag (0=left, 1=right).
+    task automatic push(input signed [15:0] x, input ch);
         begin
             @(negedge clk);
             sample_in    = x;
+            sample_ch    = ch;
             sample_valid = 1'b1;
             @(posedge clk);
             @(negedge clk);
@@ -94,11 +100,11 @@ module tb_peq_stereo;
             for (i = 0; i < 8000; i = i + 1) begin
                 tone(i, freq, amp, x);
 
-                push(x);
+                push(x, 1'b0);
                 a = (sample_out < 0) ? -sample_out : sample_out;
                 if (i >= 2000 && a > peak0) peak0 = a;
 
-                push(both ? x : 16'sd0);
+                push(both ? x : 16'sd0, 1'b1);
                 a = (sample_out < 0) ? -sample_out : sample_out;
                 if (i >= 2000 && a > peak1) peak1 = a;
             end

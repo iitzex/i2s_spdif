@@ -66,6 +66,10 @@ module top_i2s_spdif #(
     wire [31:0] dbg_bclk;
     wire [7:0]  dbg_core;
     wire [15:0] dbg_packed_sample;
+    wire [3:0]  dbg_peq_clip;
+    wire [10:0] dbg_fifo_level;
+    wire [10:0] dbg_fifo_min;
+    wire [10:0] dbg_fifo_max;
 
     i2s_spdif_fifo #(
         .AUDIO_WIDTH(16),   // external I2S source is 16-bit
@@ -84,7 +88,11 @@ module top_i2s_spdif #(
         .fifo_rd_valid(),
         .dbg_bclk(dbg_bclk),
         .dbg_core(dbg_core),
-        .dbg_packed_sample(dbg_packed_sample)
+        .dbg_packed_sample(dbg_packed_sample),
+        .dbg_peq_clip(dbg_peq_clip),
+        .dbg_fifo_level(dbg_fifo_level),
+        .dbg_fifo_min(dbg_fifo_min),
+        .dbg_fifo_max(dbg_fifo_max)
     );
 
     // Retimes d20 in the PIO output register. This adds exactly one core_clk
@@ -101,20 +109,25 @@ module top_i2s_spdif #(
     // ---- observation + JTAG debug -----------------------------------------
     // spdif_debug observes the net BEFORE the IOFF: an IOFF Q may not also
     // feed fabric logic, or nextpnr fails to pack d20_ioff into IOLOGIC.
-    wire [8*32-1:0] dbg_probes;
+    wire [10*32-1:0] dbg_probes;
 
     spdif_debug u_spdif_debug (
         .mclk(mclk),
         .reset_e2_n(reset_e2_n),
         .sig_d20(spdif_out),
         .sig_b1(BCLK),
+        .core_clk(core_clk),
         .dbg_packed_sample(dbg_packed_sample),
         .dbg_bclk(dbg_bclk),
         .dbg_core(dbg_core),
+        .dbg_peq_clip(dbg_peq_clip),
+        .dbg_fifo_level(dbg_fifo_level),
+        .dbg_fifo_min(dbg_fifo_min),
+        .dbg_fifo_max(dbg_fifo_max),
         .probes(dbg_probes)
     );
 
-    jtag_debug #(.CHANNELS(8)) u_jtag_debug (
+    jtag_debug #(.CHANNELS(10)) u_jtag_debug (
         .probes(dbg_probes)
     );
 

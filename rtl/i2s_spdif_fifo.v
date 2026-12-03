@@ -24,7 +24,12 @@ module i2s_spdif_fifo #(
     // temporary JTAG diagnostics, grouped by their source clock domain
     output wire [31:0] dbg_bclk,          // bclk: {tag, peak, clip, drop, jump}
     output wire [7:0]  dbg_core,          // core_clk: {out_clip, rd_und}
-    output wire [15:0] dbg_packed_sample  // core_clk: packed payload observation
+    output wire [15:0] dbg_packed_sample, // core_clk: packed payload observation
+    output wire [3:0]  dbg_peq_clip,      // core_clk: PEQ saturation count (max ch)
+    // P2-2 FIFO level telemetry (core_clk)
+    output wire [FIFO_ADDR_W:0] dbg_fifo_level,
+    output wire [FIFO_ADDR_W:0] dbg_fifo_min,
+    output wire [FIFO_ADDR_W:0] dbg_fifo_max
 );
 
     // BCLK-domain reset for independent input clock.
@@ -52,30 +57,34 @@ module i2s_spdif_fifo #(
         .wr_channel(wr_channel)
     );
 
-    wire [AUDIO_WIDTH-1:0] fifo_rd_data;
+    // FIFO carries the real per-word channel alongside the sample: 17-bit
+    // {wr_channel, sample16}.  i2s_rx already produces wr_channel (0=left,
+    // 1=right); it is no longer discarded, so channel is not inferred from
+    // strobe parity.  Depth is unchanged; 1024x17 still fits one DP16KD.
+    wire [16:0] fifo_rd_data;
     wire sample_pop;
     wire [15:0] fifo_wr16 = (AUDIO_WIDTH == 16) ? wr_data[15:0] : wr_data[AUDIO_WIDTH-1:AUDIO_WIDTH-16];
     wire [15:0] fifo_rd16 = fifo_rd_data[15:0];
+    wire        fifo_rd_ch = fifo_rd_data[16];
+    wire [FIFO_ADDR_W:0] fifo_rd_level;
 
-    wire fifo_full;
-    wire fifo_empty;
-    wire fifo_rd_valid;
 
     fifo_async #(
-        .WIDTH(16),
+        .WIDTH(17),
         .ADDR_W(FIFO_ADDR_W)
     ) u_fifo (
         .wclk(bclk),
         .wrst_n(wrst_n),
         .wr_en(wr_en && !fifo_full),
-        .wr_data(fifo_wr16),
+        .wr_data({wr_channel, fifo_wr16}),
         .full(fifo_full),
         .rclk(core_clk),
         .rrst_n(core_reset_n),
         .rd_en(sample_pop),
         .rd_data(fifo_rd_data),
         .rd_valid(fifo_rd_valid),
-        .empty(fifo_empty)
+        .empty(fifo_empty),
+        .rd_level(fifo_rd_level)
     );
 
     // ---- BCLK-domain input statistics --------------------------------------
@@ -88,7 +97,7 @@ module i2s_spdif_fifo #(
         .bclk(bclk),
         .reset_n(wrst_n),
         .wr_en(wr_en),
-        .sample(wr_data[15:0]),
+        .sample(fifo_wr16),
         .fifo_full(fifo_full),
         .peak_pos(in_peak_pos),
         .clip_sat(in_clip_sat),
@@ -104,13 +113,18 @@ module i2s_spdif_fifo #(
     // output is registered and stable for the whole subframe slot that
     // spdif_tx latches at start_tx.
     wire signed [15:0] sample_peq_out;
+    wire               sample_peq_ch;
+    wire [3:0]         peq_clip;
 
     peq_stereo u_peq (
         .clk(core_clk),
         .reset_n(core_reset_n),
         .sample_valid(sample_pop),
+        .sample_ch(fifo_rd_ch),
         .sample_in(fifo_rd16),
-        .sample_out(sample_peq_out)
+        .sample_out(sample_peq_out),
+        .sample_ch_out(sample_peq_ch),
+        .dbg_peq_clip(peq_clip)
     );
 
     // ---- core-domain bootstrap gate and read statistics --------------------
@@ -120,28 +134,38 @@ module i2s_spdif_fifo #(
     // before transmit.
     wire fifo_ready;
     wire [3:0] rd_und_sat;
+    wire       tx_underrun;
+    wire [FIFO_ADDR_W:0] level_min;
+    wire [FIFO_ADDR_W:0] level_max;
 
-    fifo_read_ctrl u_read_ctrl (
+    fifo_read_ctrl #(.ADDR_W(FIFO_ADDR_W)) u_read_ctrl (
         .clk(core_clk),
         .reset_n(core_reset_n),
         .rd_valid(fifo_rd_valid),
         .sample_pop(sample_pop),
         .empty(fifo_empty),
+        .tx_underrun(tx_underrun),
+        .rd_level(fifo_rd_level),
         .ready(fifo_ready),
-        .underrun_sat(rd_und_sat)
+        .underrun_sat(rd_und_sat),
+        .level_min(level_min),
+        .level_max(level_max)
     );
 
     wire [31:0] dbg_out_clip;
 
     spdif_tx #(
-        .VOLUME_GAIN_Q8(VOLUME_GAIN_Q8)
+        .VOLUME_GAIN_Q8(VOLUME_GAIN_Q8),
+        .CHANNEL_FROM_SAMPLE(1)
     ) u_tx (
         .clk(core_clk),
         .reset_n(core_reset_n),
         .sample_valid(fifo_ready),
         .sample_in(sample_peq_out),
+        .sample_ch(sample_peq_ch),
         .sample_pop(sample_pop),
         .spdif_out(spdif_out),
+        .underrun(tx_underrun),
         .dbg_out_clip(dbg_out_clip),
         .dbg_packed_sample(dbg_packed_sample)
     );
@@ -155,5 +179,9 @@ module i2s_spdif_fifo #(
                        wr_drop_sat[3:0],
                        in_jump_sat[3:0]};
     assign dbg_core = {dbg_out_clip[3:0], rd_und_sat[3:0]};
+    assign dbg_peq_clip = peq_clip;
+    assign dbg_fifo_level = fifo_rd_level;
+    assign dbg_fifo_min   = level_min;
+    assign dbg_fifo_max   = level_max;
 
 endmodule
