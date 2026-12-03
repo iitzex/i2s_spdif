@@ -122,7 +122,7 @@ latency = 半個 audio frame（一個 channel slot）。
 
 ### 單一 BMC encoder
 
-`spdif_tx.v` 是唯一編碼器：板級用 `VOLUME_GAIN_Q8=230`、`C_FRAME_MODE=0`
+`spdif_tx.v` 是唯一編碼器：板級用 `VOLUME_GAIN_Q8=224` (`224/256=0.875`，3-bit) `、C_FRAME_MODE=0`
 （`DRIVE=4/SLOW` 的 d20 輸出），IP wrapper 用 `256` / `C_FRAME_MODE=1`
 重現原始 bitstream。`C_FRAME_MODE=1` 只補 golden 在 right subframe 早一個
 slot 算 C bit 的差異，不影響音訊取樣。`make -B sim_crosscheck` 用原始

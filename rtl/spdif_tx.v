@@ -7,7 +7,7 @@
 // Self-contained 64-half-cell subframe scheduling (128 clk per subframe).
 module spdif_tx #(
     parameter AUDIO_WIDTH    = 16,
-    parameter VOLUME_GAIN_Q8 = 256,  // 256=100%; 230=~90%; 205=80%
+    parameter VOLUME_GAIN_Q8 = 256,  // 256=100%; 230=~90%; 224=87.5% (3-bit); 205=80%
     // Board path keeps 0. The I2S IP wrapper hands off one slot earlier on
     // right subframes; mode 1 reproduces that original bitstream exactly.
     parameter integer C_FRAME_MODE = 0
