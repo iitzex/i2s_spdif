@@ -61,6 +61,13 @@ module peq_biquad #(
 
     // Next state.  Saturation is applied to y, so the feedback loop stays
     // bounded even when the input over-drives the filter.
+    //
+    // NOTE (P3-3 evaluated and REVERTED): factoring s1_next into
+    // (sample_in - y_sat) * B1 when B1 == A1 is arithmetically exact, but
+    // synth_ecp5 ALREADY shares the B1/A1 multiplier in this two-multiply
+    // form (8 MULT18X18D = 2 biquads x 4: B0, B1&A1 shared, B2, A2), while
+    // the factored form maps WORSE: MULT 8 -> 11, TRELLIS_COMB +93, fmax
+    // 33.4 -> 28.8 MHz.  Keep the two-multiply form.
     wire signed [39:0] s1_next = sample_in * B1 - y_sat * A1 + s2;
     wire signed [39:0] s2_next = sample_in * B2 - y_sat * A2;
 
