@@ -37,7 +37,7 @@ LPF      = pins_i5.lpf
 BOARD_SRC = $(RTL_CORE) rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v \
 	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
-	rtl/jitter_mon.v rtl/sync_2ff.v rtl/spdif_debug.v rtl/cdc_snapshot.v
+	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v
 
 BUILD = out
 JSON = $(BUILD)/$(TOP).json
@@ -95,10 +95,10 @@ DEBUG_BIN = tb_spdif_debug
 sim_debug: $(BUILD)/$(DEBUG_BIN)
 	$(VVP) $(BUILD)/$(DEBUG_BIN)
 
-$(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v rtl/sync_2ff.v \
-	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v | $(BUILD)
+$(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v \
+	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/cdc_snapshot.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
-		rtl/sync_2ff.v rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
+		rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
 
 # ---- PEQ biquad unit self-check --------------------------------------------
 PEQ_TB  = tb/tb_peq_biquad.v
@@ -233,15 +233,10 @@ test-bit: build
 test-flash: flash
 test-sram: sram
 
-# Compiled unit-testbench binaries (build commands live in the unit TB scripts)
-# Note: do NOT list "tb" here - tb/ is now the testbench source directory.
-UNIT_BINS = tb_spdif_tx tb_i2s_rx tb_fifo_async
 
 clean:
 	rm -rf $(BUILD) __pycache__
 	rm -f $(UNIT_BINS) *.vcd replay_trigger.txt
 
-sim_unit:
-	@echo "Unit testbenches: $(UNIT_BINS), sim_unit_rx_probe_tb, sim_unit_sine_tb"
 .PHONY: all sim sim16 sim24 sim16d sim24d sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter sim_peq sim_path replay synth synth-board pnr build flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean sim_unit

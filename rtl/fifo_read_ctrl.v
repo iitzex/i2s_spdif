@@ -16,12 +16,7 @@ module fifo_read_ctrl #(
 )(
     input  wire       clk,
     input  wire       reset_n,
-    input  wire       rd_valid,
-    // kept for interface stability; the underrun source is now tx_underrun
-    /* verilator lint_off UNUSEDSIGNAL */
-    input  wire       sample_pop,
-    input  wire       empty,
-    /* verilator lint_on UNUSEDSIGNAL */
+    input  wire       rd_valid,      // !empty from the async FIFO
     input  wire       tx_underrun,   // subframe started with no fresh sample
     input  wire [ADDR_W:0] rd_level,  // FIFO occupancy in words
     output wire       ready,
@@ -64,10 +59,10 @@ module fifo_read_ctrl #(
     end
 
     // Count real underruns: a subframe started but no fresh sample was
-    // available (spdif_tx repeats the previous sample).  The old condition
-    // `sample_pop && empty` could never fire because sample_pop already
-    // implies !empty; `sample_pop`/`empty` are kept as inputs for interface
-    // stability.  `sample_pop` still must not be counted.
+    // available (spdif_tx repeats the previous sample).  (The original
+    // `sample_pop && empty` condition could never fire because sample_pop
+    // already implies !empty; those ports were removed in the dead-code
+    // cleanup, so that bug class can no longer be reintroduced here.)
     always @(posedge clk) begin
         if (!reset_n)
             underrun_sat <= 4'd0;

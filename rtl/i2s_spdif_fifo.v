@@ -144,8 +144,6 @@ module i2s_spdif_fifo #(
         .clk(core_clk),
         .reset_n(core_reset_n),
         .rd_valid(fifo_rd_valid),
-        .sample_pop(sample_pop),
-        .empty(fifo_empty),
         .tx_underrun(tx_underrun),
         .rd_level(fifo_rd_level),
         .ready(fifo_ready),

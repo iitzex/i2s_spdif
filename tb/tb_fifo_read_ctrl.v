@@ -5,8 +5,8 @@
 //   1. ready is low until rd_level reaches PREFILL_WORDS.
 //   2. ready follows rd_valid combinationally.
 //   3. ready drops (re-prefills) when rd_level falls below UNDERFILL_WORDS.
-//   4. `rd_und` counts real tx_underrun events, saturates at 15, and does NOT
-//      count sample_pop-with-empty or sample_pop-when-not-empty.
+//   4. `rd_und` counts real tx_underrun events and saturates at 15; it does
+//      not count anything while tx_underrun is low.
 //
 // `timescale 1ns/1ps
 `default_nettype none
@@ -15,8 +15,6 @@ module tb_fifo_read_ctrl;
     reg        clk = 1'b0;
     reg        reset_n = 1'b0;
     reg        rd_valid = 1'b0;
-    reg        sample_pop = 1'b0;
-    reg        empty = 1'b0;
     reg        tx_underrun = 1'b0;
     reg [10:0] rd_level = 11'd0;
     wire       ready;
@@ -34,8 +32,6 @@ module tb_fifo_read_ctrl;
         .clk(clk),
         .reset_n(reset_n),
         .rd_valid(rd_valid),
-        .sample_pop(sample_pop),
-        .empty(empty),
         .tx_underrun(tx_underrun),
         .rd_level(rd_level),
         .ready(ready),
@@ -93,14 +89,10 @@ module tb_fifo_read_ctrl;
         @(posedge clk); #1; check("re-armed at PREFILL", ready, 1);
 
         // ---- underrun ------------------------------------------------------
-        // Pops without an empty FIFO must not count as underruns.
-        sample_pop = 1'b1; empty = 1'b0; tx_underrun = 1'b0;
-        repeat (3) @(posedge clk); #1;
-        check("no underrun when not empty", underrun_sat, 0);
-
-        // sample_pop alone must NOT count; sample_pop implies !empty in real
-        // wiring.  Only tx_underrun counts.  `empty` alone doesn't count.
-        empty = 1'b1;
+        // Nothing counts while tx_underrun is low (the old dead
+        // `sample_pop && empty` port pair was removed with the dead-code
+        // cleanup, so the bug class is gone at the interface).
+        tx_underrun = 1'b0;
         repeat (3) @(posedge clk); #1;
         check("no underrun without tx_underrun", underrun_sat, 0);
 
