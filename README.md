@@ -1,14 +1,14 @@
 # I2S → PEQ → S/PDIF（Colorlight i5）
 
 標準 I2S（MSB delayed 1 bit、64fs）→ async FIFO → 立體聲參數等化器 →
-IEC 60958 consumer / S/PDIF biphase-mark 單線輸出。包含可參數化 IP、
-self-checking testbench、verilator lint（0 warning），以及 Colorlight i5
+IEC 60958 consumer / S/PDIF biphase-mark 單線輸出。包含板級音訊路徑、
+self-checking testbench、verilator lint，以及 Colorlight i5
 （LFE5U-25F-6BG381C）的板級設計。
 
 - [架構總覽](#架構總覽)
 - [目錄結構](#目錄結構)
 - [檔案](#檔案)
-- [IP 介面與時序假設](#ip-介面與時序假設)
+- [板級音訊路徑介面與時序假設](#板級音訊路徑介面與時序假設)
 - [板級設計](#板級設計)
 - [建置與燒錄](#建置與燒錄)
 - [JTAG debug](#jtag-debug)
@@ -77,13 +77,13 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
   fabric**，否則 nextpnr packing 失敗，故觀測訊號取自 IOFF 之前的 net。
 - `core_clk` 由 fabric 除頻產生，刻意不用 PLL：PLL 會改變相位，
   可能讓 I2S 取樣錯位。
-- **Verilator lint = 0 warning**（`make lint`，`-Wall -DSIM`）。
+- Verilator lint 由 `make lint` 執行（`-Wall -DSIM`）。
 
 ## 目錄結構
 
 | 目錄 | 內容 |
 | --- | --- |
-| `rtl/` | 板級 + IP core 的所有 Verilog RTL |
+| `rtl/` | 板級音訊路徑與共用 Verilog RTL |
 | `tb/` | testbench、test-only decoder/checker、golden encoder |
 | `host/` | JTAG 觀測 python 工具 |
 | `out/` | 所有產生檔（TB 執行檔、VCD、json/config/bit）；`make clean` 會整個刪除 |
@@ -96,8 +96,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 
 | 檔案 | 用途 |
 | --- | --- |
-| `spdif_tx.v` | 唯一的 BMC encoder；板級與 IP wrapper 共用，`AUDIO_WIDTH = 16 / 24`。板級 `CHANNEL_FROM_SAMPLE=1`：preamble/C-bit 跟隨 `sample_ch`（送出的樣本自己的 channel），IP wrapper 用預設 `0`（自由計數器，行為不變）。輸出 `underrun`（subframe 開始但無新樣本）。16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
-| `i2s_to_spdif.v` | I2S 取樣 front-end，薄殼包 `spdif_tx`；port / latency / bitstream 不變 |
+| `spdif_tx.v` | 唯一的 BMC encoder；板級使用 `AUDIO_WIDTH=16`、`CHANNEL_FROM_SAMPLE=1`，preamble/C-bit channel 依據 sample 的 `sample_ch`。輸出 `underrun`（subframe 開始但無新樣本）。16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
 | `i2s_rx.v` | BCLK 取樣；輸出 `wr_data` + `wr_channel`（0=left, 1=right） |
 | `fifo_async.v` | async BRAM FIFO；板級 **WIDTH=17（16-bit sample + channel bit）**、1024 深；讀端輸出 `rd_level` 佔用量（Gray→binary 同步寫指標） |
 | `i2s_spdif_fifo.v` | 板級音訊路徑接線：`i2s_rx` → `fifo_async` → `peq_stereo` → `spdif_tx`，加上跨域統計、prefill、telemetry；不含演算法 |
@@ -123,17 +122,17 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 
 | 檔案 | 用途 |
 | --- | --- |
-| `bmc_check.v` | test-only 共用 BMC decoder/checker；`tb.v` / `replay_tb.v` 用 1x，crosscheck 用 4x oversampling，不復用 DUT 編碼邏輯 |
-| `i2s_to_spdif_golden.v` | test-only 原始獨立 encoder，供交叉比對參考（不進板級 bitstream） |
-| `tb.v` | self-checking testbench：接 `bmc_check`，檢查 preamble / audio / parity / V/U |
-| `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
-| `tb_i2s_spdif_fifo.v` | **board-path 整合 TB**（`make sim_board`）：獨立 BCLK 域灌 16-bit I2S，`spdif_rx_probe` 解碼輸出，驗 L/R 路由（左-only 不漏右）、Z/X/Y 嚴格交替、`rd_und` 接線 |
+| `bmc_check.v` | test-only 獨立 BMC decoder/checker；板級整合/replay TB 用 half-cell 取樣，encoder crosscheck 用 4x oversampling，不復用 DUT 編碼邏輯 |
+| `i2s_to_spdif_golden.v` | test-only 舊版 I2S/SPDIF reference，供 `spdif_tx` encoder 交叉比對（不進板級 bitstream） |
+| `tb_spdif_crosscheck.v` | 舊版 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
+| `tb_i2s_spdif_fifo.v` | **板級路徑整合 TB**（`make sim_board`）：獨立 BCLK 域灌 16-bit I2S，經 FIFO/PEQ/SPDIF；驗 L/R 路由、聲道順序、BMC 邊界、preamble、parity、V/U 與 underrun 接線 |
 | `tb_cdc_snapshot.v` | `cdc_snapshot` 單元 TB（`make sim_cdc`）：多 bit 來回不撕裂 |
 | `tb_p3_24bit_capture.v` | P3-2(A) 24-bit capture（`make sim_p3_2a`）：24-bit I2S → top-16 → PEQ → 輸出仍 16-bit + gain 224 |
 | `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
 | `tb_jitter_mon.v` | `jitter_mon` 的仿真 testbench |
-| `replay_tb.v` | 文字檔回放 I2S frame + VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
-| `tb_spdif_tx.v` / `tb_i2s_rx.v` / `tb_fifo_async.v` | 單元 testbench（手動 iverilog 編譯，Makefile 未整合） |
+| `replay_tb.v` | 文字檔回放至板級音訊路徑並輸出 VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
+| `tb_i2s_rx.v` | I2S 接收器已知樣本測試（`make sim_i2s_rx`） |
+| `tb_spdif_tx.v` / `tb_fifo_async.v` | 單元 testbench（手動 iverilog 編譯，Makefile 未整合） |
 | `tb_peq_biquad.v` | `peq_biquad` 單元自我檢查：impulse response（bit-exact，含量化 tail 契約）、穩定性、飽和；`make sim_peq` |
 | `tb_peq_stereo.v` | `peq_stereo` 自我檢查：交錯 L/R 下 1 kHz +3 dB、2 kHz 近平坦、靜音聲道無串音；`make sim_peq` |
 | `tb_i2s_input_mon.v` | `i2s_input_mon` 自我檢查：peak 只追正值、clip/jump 計數、drop 飽和；`make sim_path` |
@@ -146,33 +145,28 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
 | `host/jtag_jitter_read.py` 等舊名 | 薄殼 wrapper（--mode interval → jtag_watch 實作） |
 | `host/jtag_common.py` | ER1/ER2 讀取共用邏輯 |
-| `Makefile` | `make lint`、仿真、IP synth、板級 build / flash / sram |
+| `Makefile` | `make lint`、仿真、板級 synth / build / flash / sram |
 | `pins_i5.lpf` | i5 腳位約束（見下） |
 
-## IP 介面與時序假設
+## 板級音訊路徑介面與時序假設
 
 | 訊號 | 定義 |
 | --- | --- |
-| `clk` | 128 × Fs，模組主時脈 |
-| `bclk` | 64 × Fs = `clk/2`，與 `clk` 同步，在 `clk` 上升沿翻轉 |
+| `core_clk` | MCLK 除頻；板級為 128 × Fs，供 FIFO 讀端、PEQ、SPDIF encoder 使用 |
+| `bclk` | 外部 64 × Fs；`i2s_rx` 直接在此 clock domain 擷取，與 `core_clk` 經 async FIFO 解耦 |
 | `lrck` | 0 = 左聲道，1 = 右聲道；在 `bclk` 下降沿變化 |
-| `i2s_data` | `bclk` 下降沿變化、上升沿取樣；`I2S_DELAY=0` 時 LRCK 後第一個 bit 即 MSB，`I2S_DELAY=1` 時 MSB 延後一個 BCLK |
-| `reset_n` | 同步、低態重置 |
-| `sample_ch` / `underrun` | `spdif_tx` 新增：樣本 channel（`CHANNEL_FROM_SAMPLE=1` 時用）、underrun 事件 pulse |
+| `i2s_data` | `bclk` 下降沿變化、上升沿取樣；板級標準 I2S，MSB 延後 LRCK 一個 BCLK（`I2S_DELAY=1`） |
+| reset | `core_clk` 與 `bclk` 各自由 POR counter 放行 |
+| `sample_ch` / `underrun` | `spdif_tx` 的樣本聲道標記與 underrun 事件 pulse |
 | `spdif_out` | BMC 編碼後的 S/PDIF 輸出 |
-
-輸出延遲：取樣在 current channel slot 完成，於下一個 LRCK edge 送出，
-latency = 半個 audio frame（一個 channel slot）。
 
 ### 單一 BMC encoder
 
 `spdif_tx.v` 是唯一編碼器：板級用 `VOLUME_GAIN_Q8=224`（`224/256=0.875`）、
-`C_FRAME_MODE=0`、`CHANNEL_FROM_SAMPLE=1`；IP wrapper 用 `256` /
-`C_FRAME_MODE=1` / `CHANNEL_FROM_SAMPLE=0` 重現原始 bitstream。
-`C_FRAME_MODE=1` 只補 golden 在 right subframe 早一個 slot 算 C bit 的差異，
-不影響音訊取樣。`make -B sim_crosscheck` 用原始 `i2s_to_spdif_golden.v` 與
-共用 encoder 逐一比對 16/24-bit × delay 0/1（逐 bit 驗 preamble/BMC，
-也覆蓋 `CHANNEL_FROM_SAMPLE` 路徑）。
+`C_FRAME_MODE=0`、`CHANNEL_FROM_SAMPLE=1`。`C_FRAME_MODE=1` 僅供測試時重現
+舊版 golden 在 right subframe 提早一個 slot 計算 C bit 的行為。
+`make -B sim_crosscheck` 以舊版 golden 與共用 encoder 比對 16/24-bit、
+`I2S_DELAY=0/1` 的編碼；實際板級 I2S 擷取與後續處理則由 `sim_board` 驗證。
 
 ### S/PDIF 編碼（已證實）
 
@@ -205,8 +199,8 @@ latency = 半個 audio frame（一個 channel slot）。
 - DSPi `firmware/DSPi/i2s_input.pio`（**已證實**）：標準 I2S 在 LRCK edge
   後延遲一個 BCLK 才是 MSB，因此板級用 `I2S_DELAY=1`。
 
-IP 的時序/延遲假設已用仿真覆蓋（`I2S_DELAY=0/1` × 16/24-bit）；板上外接
-I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
+舊版 reference 的時序組合由 encoder crosscheck 覆蓋；實際板級路徑固定使用
+16-bit、標準 I2S（`I2S_DELAY=1`）。DAC 光纖輸入已實際出聲。
 
 ## 板級設計
 
@@ -242,8 +236,9 @@ I2S 是標準 I2S，故使用 `I2S_DELAY=1`。DAC 光纖輸入已實際出聲。
 ```sh
 cd i2s_spdif
 make lint           # verilator --lint-only -Wall -DSIM（non-fail，目前 0 warning）
-make sim            # IP 仿真 16/24-bit × I2S_DELAY=0/1 + sim_board + sim_cdc
+make sim            # 實際板級路徑 + I2S 接收器 + CDC + encoder crosscheck
 make sim_board      # board-path 整合 TB（L/R、順序、rd_und）
+make sim_i2s_rx     # I2S receiver 已知樣本測試
 make sim_cdc        # cdc_snapshot 單元 TB
 make sim_crosscheck # 原始 golden encoder vs 共用 spdif_tx（逐 bit 比對）
 make sim_debug      # spdif_debug 仿真（channel packing + payload 比對）
@@ -252,7 +247,7 @@ make sim_peq        # peq_biquad + peq_stereo 單元測試
 make sim_path       # i2s_input_mon + fifo_read_ctrl 單元測試
 make sim_p3_2a      # 24-bit capture 單元 TB
 make replay         # 文字檔回放 + VCD（見下節）
-make synth          # IP synthesizability check
+make synth          # board-level synthesis（等同 make synth-board）
 make build          # 產生 out/top_i2s_spdif.bit
 make flash          # 寫入 SPI flash 並讀回驗證
 make sram           # 只載入 SRAM（重開機即消失）
@@ -269,11 +264,6 @@ make clean          # 清除產生檔（整個 out/）
 CI（`.github/workflows/i2s-spdif-sim.yml`）：裝 iverilog + verilator，
 先 `make lint`（non-fail，只報 warning 數）再 `make -B sim`；不含
 synth/P&R，不碰 `pins_i5.lpf`。
-
-目前板上狀態（2026-12-03）：flash 為 `2793d6be5bf5481e…`（channel-aware +
-level-prefill + peq_clip + cdc_snapshot + level telemetry + 新 pinmap；
-P1-2 rounding 已回退），`make flash` verify 通過、post-flash JTAG
-`payload` CLEAN。commit 對應 `91f920d → 537a4b3`（dsp-peq 分支）。
 
 ## JTAG debug
 
@@ -320,12 +310,14 @@ ER2 readback 並在 TAP/USB reset 重連後回傳新的 JTAG 物件。
 
 ## Replay TB + VCD（I2S debug 建議入口）
 
-`tb/replay_tb.v` 把 I2S audio frame 從文字檔回放進 `i2s_to_spdif.v`，用與
-`tb.v` 相同的獨立 BMC decoder 比對 audio，並把刺激訊號與整個 DUT hierarchy
-dump 到 `out/replay.vcd`（可用 `+vcd=` 覆寫）。不用改 RTL、不用重新
-build bitstream，適合在 sim 裡看事件前後任意 internal signal。
+`tb/replay_tb.v` 把 I2S frame 從文字檔回放進實際的
+`i2s_rx → FIFO → PEQ → spdif_tx` 板級路徑，並將刺激與完整 DUT hierarchy
+dump 到 `out/replay.vcd`（可用 `+vcd=` 覆寫）。獨立 BMC checker 驗證
+preamble、BMC transitions、parity、V/U 與聲道順序。因板級路徑會做 PEQ
+與音量縮放，replay 不再拿輸出 payload 和原始 I2S 樣本做 bit-exact 比較。
 
-向量格式：每行一個 audio frame，兩個 24-bit hex（左 / 右），不加 `0x`、不加註解：
+向量格式：每行一個 audio frame，兩個 24-bit hex（左 / 右），不加 `0x`、不加註解。
+板級 replay 固定以 16-bit I2S 接收，故每個值只使用低 16 位：
 
 ```
 00001234 00005678
@@ -338,91 +330,49 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +frames=200 +trigger=frame 
 make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
 ```
 
-24-bit / left-justified 可覆寫編譯 defines：
-
-```sh
-make -B replay REPLAY_DEF='-DAUDIO_WIDTH=24 -DI2S_DELAY=0 -DNUM_FRAMES=200'
-```
-
 常用 plusargs：
 
 | plusarg | 意義 |
 | --- | --- |
 | `+vectors=<file>` | 向量檔；沒給則用內建 pattern |
-| `+frames=N` | frame 數（default 200） |
-| `+trigger=error\|frame\|none` | 觸發來源（default `error`） |
+| `+frames=N` | 輸入 frame 數（20 至 8192；default 200） |
+| `+trigger=error\|frame\|none` | BMC 錯誤／輸出 frame／不觸發（default `error`） |
 | `+trigger_frame=N` | `trigger=frame` 的 frame index |
 | `+post=N` | 觸發後再跑幾個 frame（default 4） |
-| `+inject_frame=N` | 故意翻一個 expected LSB，用來驗證錯誤觸發流程 |
 
 輸出：
 
 - `out/replay.vcd`：stimulus + 完整 DUT hierarchy，可用 GTKWave 直接看。
-- `out/replay_trigger.txt`：`trigger=<source> time=<ps> frame=<n>`；`time` 單位是
+- `replay_trigger.txt`：`trigger=<source> time=<ps> frame=<n>`；`time` 單位是
   1 ps（與 VCD timescale 相同），可直接拿去定位波形。
 
-## 驗證證據（實際執行）
+## 驗證紀錄（2026-12-04）
 
 ```
-make lint     -> lint warnings: 0（verilator --lint-only -Wall -DSIM，90 -> 0）
-make -B sim   -> RESULT: PASS x4 (16/24-bit × delay=0/1, 200 frames)
-                 RESULT: PASS tb_i2s_spdif_fifo（channel-aware L/R + order
-                 + rd_und wiring；n_left=64 n_right=63、left_energy>0、
-                 right_energy=0）
-                 RESULT: PASS cdc_snapshot atomic no-tear
-                 ALL SIMS PASS (16/24-bit, delay=0 and delay=1, board-path)
-make -B sim_crosscheck -> PASS x4（golden vs shared encoder，逐 bit payload/
-                 preamble/C/parity；覆蓋 pre_start_msb 與 phase 改寫）
-make -B sim_peq    -> PASS peq_biquad（impulse bit-exact、tail -2 在 ±4、
-                 saturation）+ PASS peq_stereo（1k +3dB / 2k flat / 隔離）
-make -B sim_path   -> PASS i2s_input_mon + PASS fifo_read_ctrl
-                 （level-prefill/underfill/telemetry：level_max=8, min=0）
-make -B sim_p3_2a  -> PASS 24bit-capture top16 + PEQ + out16 + gain224
-make synth    -> Found and reported 0 problems
-make -B build -> IOLOGIC d20_ioff connected；core_clk promoted to global；
-                 core_clk fmax 32.77/33.44 MHz PASS @12 MHz（實際 5.6 MHz，
-                 ~5.9x 餘量）；DP16KD 1/56；MULT18X18D 8/28；
-                 TRELLIS_FF 1221；TRELLIS_COMB 1882/24288（P2 版 2057，
-                 dead-code cleanup 後）。bit SHA 2793d6be…。
-P1-2 量化證據（tb_peq_biquad + Python 模型）：
-  truncation：impulse[0]=1011，零輸入 tail -2 LSB（-84 dBFS）
-  round-to-nearest：impulse[0]=1012，tail -23 LSB（-63 dBFS）→ 回退
-  symmetric round：tail -76 LSB（更糟）→ 不採用
-板級量測（PEQ +3 dB 版，振幅 8192、ch5 輸出峰值，含 224/256 音量）：
-  頻率     量測    44.1 kHz 整數模型
-  100 Hz    7207        7207
-  500 Hz    7454        7454
-  1 kHz    10153       10153
-  2 kHz     7445        7445
-  5 kHz     7219        7219
-  （量測版為 truncation 量化，與現行 RTL 一致；修正前峰值誤在 2 kHz）
-make flash    -> Verifying write Done / Refresh: DONE（2793d6be…）
-post-flash JTAG -> payload 5s：mismatch=0 unlock=0 in_clip=0 out_clip=0
-                 wr_drop=0 rd_und=0 in_jump=0 RESULT=CLEAN；
-                 b1_bad 每次串流啟動 +1~2（外部 BCLK 起停，播放中不變）
-SRAM + JTAG 讀兩次比對（P2-1/P2-2 硬體驗證）：
-  ch5 00c50000/00c50000 match=True peq_clip=0（來源非 full-scale）
-  ch8 f1000020 match=True min=0 max=32（=PREFILL_WORDS）
-  ch9 f2001f00 match=True level=31
-make -B replay -> RESULT: PASS - frames=200 subframes=400（內建 pattern）
-replay +trigger=frame +trigger_frame=4 +post=2 -> TRIGGER + PASS
-replay +trigger=error +inject_frame=3 +post=2 -> 預期 FAIL（錯誤觸發流程）
-DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使用者確認）
+make -B sim   -> PASS: i2s_rx, board-path (400 subframes; L/R isolated;
+                 BMC/parity/V/U), CDC, encoder crosscheck x4
+make -B replay -> PASS: board-path replay, 370 decoded subframes
+make -B replay REPLAY_ARGS='+trigger=frame +trigger_frame=4 +post=2'
+              -> PASS: trigger frame 4, 14 decoded subframes
+make -B lint  -> 0 warnings
+make -B build -> IOLOGIC d20_ioff connected; core_clk promoted to global;
+                 core_clk fmax 32.11 MHz (PASS @12 MHz, actual 5.6 MHz);
+                 critical path is FIFO BRAM output -> PEQ error-feedback logic
+                 (14.86 ns)
+make sram     -> SRAM load completed
+make flash    -> write verification and FPGA refresh completed
+JTAG before/after flash -> IDCODE 0x41111043; 3-second payload check CLEAN,
+                          all reported error counters 0
+bit SHA-256   -> 7e321006d47d9b4fe3406a578ab0265befe108a771a75208f7010cc0b1983616
 ```
 
-除錯過程中已定位的根因（歷史紀錄）：
+以上 JTAG 計數器為 0 不代表已量測外部訊號波形；此次未做示波器驗證。
+以下為仍適用的 PEQ 量化與硬體量測記錄：
 
-1. `I2S_DELAY=1`：DSPi `i2s_input.pio` 證實標準 I2S 在 LRCK edge 後一個
-   BCLK 才是 MSB；`I2S_DELAY=0` 會讓取樣錯位。
-2. Channel status：V/U/C 全 0 時 BMC 波形本身可被獨立解碼器 lock，但 DAC
-   沒聲音；改成 DSPi 的 `byte0=0x04 / byte4=0x0B` 後正常。
-3. PEQ 統計錯誤（修正前）：單一共用 biquad 在 88.2 kHz strobe 下等效
-   Fs 加倍，+3 dB 峰值跑到 2 kHz；`peq_stereo` 每聲道獨立狀態修正。
-4. `rd_und` 死計數（修正前）：`sample_pop && empty` 數學上不可能成立；
-   改為計 `spdif_tx.underrun`，dead port 已移除。
-5. PEQ 造成的 L/R 對調風險（修正前）：PEQ 加一級 register 使 word 對
-   subframe 位移一個 slot；channel-aware（channel bit 走 pipeline、
-   preamble 跟隨樣本 channel）後由整合 TB 驗證不再對調。
+PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail 為
+-2 LSB（-84 dBFS）；round-to-nearest 曾造成 -23 LSB（-63 dBFS），已回退。
+以振幅 8192、含 224/256 音量的板級量測與 44.1 kHz 整數模型一致：
+100 Hz 7207、500 Hz 7454、1 kHz 10153、2 kHz 7445、5 kHz 7219。
 
 ## 已知限制
 
@@ -432,13 +382,12 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
 - 24-bit 路徑只有 capture（top-16 進 PEQ，輸出仍 16-bit；P3-2A）；
   真 24-bit 輸出需加寬 PEQ（P3-2B，未做）。board 維持 `AUDIO_WIDTH=16`，
   24-bit 需真 24-bit 來源。
-- `CHANNEL_FROM_SAMPLE=1` 下 `spdif_tx` 的自由 `channel` 計數器在板級是
-  dead code，但 IP wrapper（`C_FRAME_MODE=1`、`CHANNEL_FROM_SAMPLE=0`）
-  需要，保留共用。
-- **新 pinmap（K18/T18/R17/M17）實體接線未驗**；`make flash` 前請用
-  示波確認 `n18/g20/k20/l20`/`d20` 與外部來源接線。
-- 單元 testbench（`tb_spdif_tx` / `tb_i2s_rx` / `tb_fifo_async`）尚未整合
-  進 Makefile，需手動 `iverilog` 編譯；其餘皆有 make target。
+- `CHANNEL_FROM_SAMPLE=1` 下，`spdif_tx` 的自由 `channel` 計數器只供舊版
+  encoder crosscheck 的 `CHANNEL_FROM_SAMPLE=0` 參考模式使用。
+- 新 pinmap（K18/T18/R17/M17）已完成 FPGA 建置、SRAM/flash 載入及 JTAG
+  回應確認；仍需用示波器確認實際腳位的訊號、電位與邊緣。
+- 單元 testbench（`tb_spdif_tx` / `tb_fifo_async`）尚未整合進 Makefile，
+  需手動 `iverilog` 編譯；其餘皆有 make target。
 - level min/max 只到 ch8/ch9 的 11-bit；長時間漂移量測尚未執行
   （P2-2 的「先量再改」前置）。
 - CI 只跑 sim + lint（non-fail），不含 synth/P&R，不驗 LPF pin 合法性。
@@ -454,4 +403,4 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
 - Debug 碼清單（保留未刪，見 commit `928241a`）：`spdif_debug` /
   `jtag_debug` / `spdif_rx_probe` / `jitter_mon` / `i2s_input_mon` /
   `cdc_snapshot`、所有 `dbg_*` port、clip/underrun/level telemetry、
-  `d20_pre`、IP wrapper 需要的自由 `channel` 計數器。
+  `d20_pre`、encoder crosscheck 使用的自由 `channel` 計數器。

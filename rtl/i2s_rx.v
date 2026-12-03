@@ -1,8 +1,8 @@
 // Minimal I2S receiver in independent BCLK domain.
 // Outputs one AUDIO_WIDTH-bit sample per channel slot for async FIFO.
 //
-// IMPORTANT: this module is clocked directly by posedge bclk (unlike
-// i2s_to_spdif.v, which samples bclk on a faster clk and uses b_rise).
+// IMPORTANT: this module is clocked directly by posedge bclk; it is the
+// capture stage used by the board path before the asynchronous FIFO.
 // LRCK changes on negedge bclk, so at the posedge where lr_edge is seen:
 //   I2S_DELAY=1 -> the present data bit is the DUMMY bit (discard it here)
 //   I2S_DELAY=0 -> the present data bit is the MSB (capture it here)

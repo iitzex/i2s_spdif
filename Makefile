@@ -6,13 +6,13 @@
 #         (artifact dir must not be named "build/": that is the bitstream target)
 #
 # Usage:
-#   make sim          - Core self-checking simulation (16-bit + 24-bit)
-#   make sim_crosscheck - Golden i2s_to_spdif vs shared spdif_tx encoder
+#   make sim          - Board-path, I2S receiver, and CDC simulations
+#   make sim_crosscheck - Golden reference vs shared spdif_tx encoder
 #   make sim_debug    - Board debug block self-check (channel packing + CDC)
 #   make sim_peq      - PEQ unit checks (biquad + stereo pairing)
 #   make sim_path     - Board path helper checks (input monitor + read ctrl)
 #   make replay       - Replay I2S frames + VCD (REPLAY_ARGS=+vectors=...)
-#   make synth        - Yosys synthesizability check of the IP core
+#   make synth        - Alias for board-level synthesis
 #   make build        - Build top_i2s_spdif.bit (synth -> place & route -> pack)
 #   make flash        - Build and write the bitstream to SPI flash (verify)
 #   make sram         - Build and load the bitstream to SRAM only
@@ -28,13 +28,11 @@ NEXTPNR  = nextpnr-ecp5
 ECPPACK  = ecppack
 LOADER   = openFPGALoader
 
-RTL_CORE = rtl/i2s_to_spdif.v rtl/spdif_tx.v   # wrapper + single shared BMC encoder
-TB       = tb/tb.v
 CHECK_SRC = tb/bmc_check.v                     # test-only decoder, never in board build
 
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
-BOARD_SRC = $(RTL_CORE) rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
+BOARD_SRC = rtl/spdif_tx.v rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v \
 	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
 	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v
@@ -51,31 +49,28 @@ all: sim
 $(BUILD):
 	mkdir -p $(BUILD)
 
-# ---- IP core simulation / synthesis ----------------------------------------
-# One compile rule per family; width/delay defines live in the variables below.
-SIM_BINS = tb16 tb24 tb16d tb24d
-CROSS_BINS = tbcross16 tbcross24 tbcross16d tbcross24d
+# ---- Board-path I2S receiver unit test ------------------------------------
+I2S_RX_TB  = tb/tb_i2s_rx.v
+I2S_RX_BIN = tb_i2s_rx
 
-DEFS_16  = -DAUDIO_WIDTH=16
-DEFS_24  = -DAUDIO_WIDTH=24
-DEFS_16d = -DAUDIO_WIDTH=16 -DI2S_DELAY=1
-DEFS_24d = -DAUDIO_WIDTH=24 -DI2S_DELAY=1
+sim_i2s_rx: $(BUILD)/$(I2S_RX_BIN)
+	$(VVP) $(BUILD)/$(I2S_RX_BIN)
+
+$(BUILD)/$(I2S_RX_BIN): $(I2S_RX_TB) rtl/i2s_rx.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
+
+# ---- Board-path simulation -------------------------------------------------
+sim: sim_i2s_rx sim_board sim_cdc sim_crosscheck
+	@echo "ALL SIMS PASS (board path, I2S capture, CDC, encoder crosscheck)"
+
+# ---- Encoder cross-check: original golden vs spdif_tx ---------------------
+CROSS_BINS = tbcross16 tbcross24 tbcross16d tbcross24d
 
 CROSS_DEFS_16  = -DAUDIO_WIDTH=16 -DI2S_DELAY=0
 CROSS_DEFS_24  = -DAUDIO_WIDTH=24 -DI2S_DELAY=0
 CROSS_DEFS_16d = -DAUDIO_WIDTH=16 -DI2S_DELAY=1
 CROSS_DEFS_24d = -DAUDIO_WIDTH=24 -DI2S_DELAY=1
 
-sim: sim16 sim24 sim16d sim24d sim_board sim_cdc
-	@echo "ALL SIMS PASS (16/24-bit, delay=0 and delay=1, board-path)"
-
-sim16 sim24 sim16d sim24d: sim%: $(BUILD)/tb%
-	$(VVP) $(BUILD)/tb$*
-
-$(addprefix $(BUILD)/,$(SIM_BINS)): $(BUILD)/tb%: $(TB) $(RTL_CORE) $(CHECK_SRC) | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -DNUM_FRAMES=200 $(DEFS_$*) -o $@ $(TB) $(RTL_CORE) $(CHECK_SRC)
-
-# ---- encoder cross-check: original golden vs spdif_tx -----------------------
 CROSS_TB = tb/tb_spdif_crosscheck.v
 CROSS_SRC = $(CROSS_TB) $(CHECK_SRC) tb/i2s_to_spdif_golden.v rtl/spdif_tx.v
 
@@ -137,7 +132,7 @@ BOARD_BIN = tb_i2s_spdif_fifo
 sim_board: $(BUILD)/$(BOARD_BIN)
 	$(VVP) $(BUILD)/$(BOARD_BIN)
 
-$(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(RTL_CORE) rtl/i2s_rx.v rtl/fifo_async.v \
+$(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
@@ -158,7 +153,7 @@ P32_BIN = tb_p3_24bit_capture
 sim_p3_2a: $(BUILD)/$(P32_BIN)
 	$(VVP) $(BUILD)/$(P32_BIN)
 
-$(BUILD)/$(P32_BIN): $(P32_TB) $(RTL_CORE) rtl/i2s_rx.v rtl/fifo_async.v \
+$(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
@@ -189,16 +184,17 @@ $(BUILD)/$(JITTER_BIN): $(JITTER_TB) rtl/jitter_mon.v | $(BUILD)
 #   make replay REPLAY_ARGS='+vectors=audio.hex +frames=200 +trigger=frame +trigger_frame=42'
 REPLAY_TB  = tb/replay_tb.v
 REPLAY_BIN = replay_tb
-REPLAY_DEF = -DAUDIO_WIDTH=16 -DI2S_DELAY=1 -DNUM_FRAMES=200
+REPLAY_DEF = -DNUM_FRAMES=200
 
 replay: $(BUILD)/$(REPLAY_BIN)
 	$(VVP) $(BUILD)/$(REPLAY_BIN) +vcd=$(BUILD)/replay.vcd $(REPLAY_ARGS)
 
-$(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(RTL_CORE) $(CHECK_SRC) | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $(REPLAY_TB) $(RTL_CORE) $(CHECK_SRC)
+$(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v \
+	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $^
 
-synth:
-	$(YOSYS) -p "read_verilog $(RTL_CORE); hierarchy -top i2s_to_spdif; synth -top i2s_to_spdif"
+synth: synth-board
 
 # ---- Board bitstream --------------------------------------------------------
 
@@ -238,5 +234,5 @@ clean:
 	rm -rf $(BUILD) __pycache__
 	rm -f $(UNIT_BINS) *.vcd replay_trigger.txt
 
-.PHONY: all sim sim16 sim24 sim16d sim24d sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter sim_peq sim_path replay synth synth-board pnr build flash sram \
+.PHONY: all sim sim_i2s_rx sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter sim_peq sim_path replay synth synth-board pnr build flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean sim_unit

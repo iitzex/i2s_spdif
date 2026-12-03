@@ -4,7 +4,7 @@
 #   BCLK (bclk  2.9 MHz  =  64*Fs) -> k20
 #   LRCK (fsclk 44.1 kHz =   Fs)   -> g20
 #   DOUT              -> l20
-#   spdif_out from i2s_to_spdif  -> d20
+#   board audio path SPDIF output -> d20
 
 LOCATE COMP "MCLK"  SITE "K18";
 LOCATE COMP "LRCK"  SITE "T18";

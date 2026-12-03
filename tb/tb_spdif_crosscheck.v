@@ -1,5 +1,5 @@
-// Cross-check: i2s_to_spdif.v (golden) vs spdif_tx.v (candidate).
-// Both receive the same I2S stimulus; two independent BMC monitors decode the
+// Cross-check the legacy I2S/S/PDIF reference against the shared spdif_tx.
+// Both receive the same I2S stimulus; independent BMC monitors decode the
 // full 28-bit subframe (parity, C/U/V, audio, AUX) and preamble, then compare
 // them subframe by subframe. Built for 16/24-bit x I2S_DELAY=0/1.
 `timescale 1ns / 1ps

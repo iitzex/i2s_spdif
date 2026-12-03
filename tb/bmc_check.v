@@ -1,9 +1,9 @@
 // Test-only independent S/PDIF BMC decoder/checker.
 //
 // Recovers the preamble and the full 28-bit subframe (parity, C/U/V, audio,
-// AUX) without reusing any DUT encoder logic. Shared by tb.v, replay_tb.v
-// (1x sampling on the half-cell clock) and tb_spdif_crosscheck.v (4x
-// oversampling with mid-cell sampling).
+// AUX) without reusing any DUT encoder logic. Shared by board-path
+// integration/replay tests (1x half-cell sampling) and tb_spdif_crosscheck.v
+// (4x oversampling with mid-cell sampling).
 //
 // OVERSAMPLE=0 : caller supplies a half-cell clock (negation of top clk) and
 //                din is sampled directly at each posedge.

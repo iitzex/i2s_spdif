@@ -3,7 +3,7 @@
 // clk = 512*Fs (4x the BMC half-cell rate).  Recovers the half-cell phase from
 // line transitions, detects the IEC 60958 preamble, BMC-decodes 24 audio bits
 // and exposes one completed sample as a pulse.  Deliberately independent from
-// i2s_to_spdif.v (it does not reuse the transmitter's encoding logic).
+// spdif_tx (it does not reuse the transmitter's encoding logic).
 
 `timescale 1ns / 1ps
 

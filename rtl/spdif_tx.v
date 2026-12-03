@@ -1,5 +1,5 @@
-// S/PDIF IEC 60958 consumer transmitter: the single BMC encoder used by both
-// the board path and the I2S IP wrapper.
+// S/PDIF IEC 60958 consumer transmitter: the single BMC encoder used by the
+// board path and encoder cross-check tests.
 //
 // Pops one parallel sample per subframe when sample_valid is high. A 16-bit
 // sample is scaled by VOLUME_GAIN_Q8 (256 = bit-transparent); a 24-bit sample
@@ -12,13 +12,13 @@
 module spdif_tx #(
     parameter AUDIO_WIDTH    = 16,
     parameter VOLUME_GAIN_Q8 = 256,  // 256=100%; 230=~90%; 224=87.5% (3-bit); 205=80%
-    // Board path keeps 0. The I2S IP wrapper hands off one slot earlier on
-    // right subframes; mode 1 reproduces that original bitstream exactly.
+    // Board path keeps 0. Mode 1 reproduces the legacy reference's earlier
+    // right-subframe handoff for encoder cross-checks.
     parameter integer C_FRAME_MODE = 0,
-    // 0: subframe channel uses the free-running `channel` counter (original
-    //    behavior, used by the I2S IP wrapper).  1: subframe channel, preamble
-    //    and C-bit follow the `sample_ch` of the word actually being sent
-    //    (board path), so an extra upstream pipeline stage cannot swap L/R.
+    // 0: subframe channel uses the free-running `channel` counter (legacy
+    //    reference behavior).  1: subframe channel, preamble and C-bit follow
+    //    the `sample_ch` of the word being sent (board path), so an upstream
+    //    pipeline stage cannot swap L/R.
     parameter integer CHANNEL_FROM_SAMPLE = 0
 )(
     input  wire [AUDIO_WIDTH-1:0] sample_in,
@@ -79,7 +79,7 @@ module spdif_tx #(
     end else begin : g16
         // Break the BRAM-output -> gain -> clip combinational chain. The sample
         // is stable for the whole subframe (FIFO rd_data changes only on
-        // sample_pop at start_tx; the IP wrapper hands off a register), so
+        // sample_pop at start_tx; the upstream path holds its sample), so
         // capturing it at start_tx is timing-equivalent but removes the BRAM
         // clk-to-q and the tx_sample mux from the critical path.
         reg signed [15:0] sample_gain_r;

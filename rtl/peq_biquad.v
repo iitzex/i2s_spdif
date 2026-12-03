@@ -47,13 +47,30 @@ module peq_biquad #(
     // TDF2 state accumulators, same Q15 scale as coeff*sample.
     reg signed [39:0] s1, s2;
 
-    // y = b0*x + s1, truncated toward -inf, then saturated.
-    // NOTE: round-to-nearest (+half LSB before the shift) was evaluated and
-    // REVERTED: for this coefficient set it parks the zero-input limit cycle
-    // at -23 LSB (-63 dBFS) vs -2 LSB (-84 dBFS) for truncation (unit TB
-    // measures the tail; see tb_peq_biquad and the P1-2 review notes).
+    // 1st-order error feedback: truncation remainder carried to the next
+    // sample (cleared on saturation).  Reset in the clocked block below.
+    reg        [14:0] ef_err;
+
+    // y = b0*x + s1, plus the previous quantization remainder (1st-order
+    // error feedback), truncated toward -inf, then saturated.
+    //
+    // WHY EF: the TDF2 loop feeds the saturated 16-bit output back into the
+    // state, so the quantizer nonlinearity + lightly damped poles create
+    // limit cycles.  Measured on this coefficient set (tb_peq_biquad):
+    //   truncation          -> silence parks at -2 LSB (-84 dBFS), and a
+    //                          small DC input comes out ~2 LSB low;
+    //   round-to-nearest    -> parks at -23 LSB (-63 dBFS) (P1-2, reverted);
+    //   1st-order EF        -> parks at 0, DC mean error 0.0000 LSB.
+    // EF carries the discarded fraction (y_in mod 2^15, always in
+    // [0, 32767] for the floor quantizer) into the next sample, so the
+    // output MEAN tracks the ideal exactly; the residual is a 0/-1 LSB
+    // pattern instead of a constant offset.  Arithmetic note: adding the
+    // remainder before the shift cannot overflow (|y_acc| << 2^39).
     wire signed [39:0] y_acc   = sample_in * B0 + s1;
-    wire signed [39:0] y_shift = y_acc >>> QSHIFT;
+    // 17'd0 replication: ef_err is unsigned and non-negative, zero-extension
+    // into the 40-bit add is exactly what the model does.
+    wire signed [39:0] y_in    = y_acc + {25'd0, ef_err};
+    wire signed [39:0] y_shift = y_in >>> QSHIFT;
     wire signed [15:0] y_sat =
         (y_shift > 40'sd32767)  ? 16'sd32767 :
         (y_shift < -40'sd32768) ? -16'sd32768 :
@@ -72,19 +89,25 @@ module peq_biquad #(
     wire signed [39:0] s2_next = sample_in * B2 - y_sat * A2;
 
     // real clipping event: shifted accumulator outside signed 16-bit range.
-    // (Rounding applied before the shift can push a borderline value to
-    //  +/-full-scale; that is a real saturation, so it counts.)
+    // (The EF remainder added before the shift can push a borderline value
+    //  to +/-full-scale; that is a real saturation, so it counts.)
     wire clip_event = (y_shift > 40'sd32767) || (y_shift < -40'sd32768);
+
+    // On clip the "remainder" is no longer a fraction (y_sat was clamped),
+    // so it must not be fed back or the next sample overshoots.
+    wire [14:0] ef_next = clip_event ? 15'd0 : y_in[14:0];
 
     always @(posedge clk) begin
         if (!reset_n) begin
             s1         <= 40'sd0;
             s2         <= 40'sd0;
+            ef_err     <= 15'd0;
             sample_out <= 16'sd0;
             clip_sat   <= 4'd0;
         end else if (sample_valid) begin
             s1         <= s1_next;
             s2         <= s2_next;
+            ef_err     <= ef_next;
             sample_out <= y_sat;
             if (clip_event && (clip_sat != 4'd15))
                 clip_sat <= clip_sat + 4'd1;

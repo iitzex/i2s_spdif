@@ -7,10 +7,10 @@
 //   1. L/R is deterministic: a left-only signal appears only in left
 //      subframes (preamble Z/X), a right-only signal only in right
 //      subframes (preamble Y); a left-only tone never leaks into right.
-//   2. subframe order is Z,X,Y,X,Y,... (frame boundary on the left subframe).
+//   2. subframes alternate left/right and use valid IEC 60958 preambles.
 //   3. channel comes from the real per-word tag, not strobe parity.
-//   4. the `rd_und` underrun counter is reachable (not a dead `sample_pop &&
-//      empty` term); see tb_fifo_read_ctrl for the direct unit check.
+//   4. BMC boundaries, even parity, and V/U fields decode correctly.
+//   5. the `rd_und` underrun counter is reachable; see tb_fifo_read_ctrl.
 //
 // PEQ applies a +3 dB 1 kHz boost per channel; a DC/constant input is not
 // bit-exact, so checks are on channel routing/order, not exact payload.
@@ -57,6 +57,28 @@ module tb_i2s_spdif_fifo;
         .dbg_packed_sample()
     );
 
+    wire dec_clk = ~core_clk;
+    wire [27:0] dec_sf;
+    wire [2:0]  dec_pre;
+    wire        dec_valid, dec_pre_start;
+    wire [6:0]  dec_half;
+    wire        dec_err_first, dec_err_boundary, dec_err_parity, dec_err_vu;
+
+    bmc_check #(.OVERSAMPLE(0)) bmc (
+        .clk(dec_clk),
+        .reset_n(reset_n),
+        .din(spdif_out),
+        .sf(dec_sf),
+        .pre(dec_pre),
+        .valid(dec_valid),
+        .pre_start(dec_pre_start),
+        .half(dec_half),
+        .err_first_data(dec_err_first),
+        .err_boundary(dec_err_boundary),
+        .err_parity(dec_err_parity),
+        .err_vu(dec_err_vu)
+    );
+
     // independent S/PDIF receiver, 4x oversample (rx clk = 4x half-cell)
     reg rx_clk = 1'b0;
     always #2 rx_clk = ~rx_clk;
@@ -81,6 +103,7 @@ module tb_i2s_spdif_fifo;
     integer errors = 0;
     integer n_sf = 0;
     integer n_left = 0, n_right = 0;
+    integer bmc_sf_count = 0;
     integer left_energy = 0, right_energy = 0;
     integer last_left_sample = 0;
     integer bit_idx, pad_idx;
@@ -105,6 +128,8 @@ module tb_i2s_spdif_fifo;
     reg order_check = 1'b0;
     reg [2:0] prev_pre = PRE_Z;
     reg       prev_valid = 1'b0;
+    reg       bmc_prev_right = 1'b0;
+    reg       bmc_prev_valid = 1'b0;
 
     always @(posedge rx_clk) begin
         if (rx_valid && rx_lock && order_check) begin
@@ -136,6 +161,44 @@ module tb_i2s_spdif_fifo;
             end
             prev_pre = rx_pre;
             prev_valid = 1'b1;
+        end
+    end
+
+    // Independent half-cell decoder checks the actual board-path output,
+    // including BMC transition rules, preambles, parity, and V/U bits.
+    always @(posedge core_clk) begin
+        if (reset_n) begin
+            if (dec_err_first) begin
+                $display("ERROR BMC first data half-cell has no transition");
+                errors = errors + 1;
+            end
+            if (dec_err_boundary) begin
+                $display("ERROR BMC boundary transition missing at half %0d", dec_half);
+                errors = errors + 1;
+            end
+            if (dec_err_parity) begin
+                $display("ERROR S/PDIF parity is not even");
+                errors = errors + 1;
+            end
+            if (dec_err_vu) begin
+                $display("ERROR S/PDIF V/U bits are not zero");
+                errors = errors + 1;
+            end
+            if (dec_valid && order_check) begin
+                reg current_right;
+                current_right = (dec_pre == PRE_Y);
+                bmc_sf_count = bmc_sf_count + 1;
+                if (dec_pre > PRE_Y) begin
+                    $display("ERROR invalid preamble code %0d", dec_pre);
+                    errors = errors + 1;
+                end
+                if (bmc_prev_valid && (current_right == bmc_prev_right)) begin
+                    $display("ERROR BMC decoder found repeated channel preamble %0d", dec_pre);
+                    errors = errors + 1;
+                end
+                bmc_prev_right = current_right;
+                bmc_prev_valid = 1'b1;
+            end
         end
     end
 
@@ -172,7 +235,8 @@ module tb_i2s_spdif_fifo;
         repeat (2000) @(posedge rx_clk);
 
         $display("---- integration results ----");
-        $display("n_sf=%0d n_left=%0d n_right=%0d", n_sf, n_left, n_right);
+        $display("n_sf=%0d bmc_sf=%0d n_left=%0d n_right=%0d",
+                 n_sf, bmc_sf_count, n_left, n_right);
         $display("left_energy=%0d right_energy=%0d", left_energy, right_energy);
         $display("rd_und_after_drain=%0d dbg_core=%h", rd_und, dbg_core);
 
@@ -182,6 +246,10 @@ module tb_i2s_spdif_fifo;
         end
         if (n_left < 4 || n_right < 4) begin
             $display("ERROR L/R imbalance left=%0d right=%0d", n_left, n_right);
+            errors = errors + 1;
+        end
+        if (bmc_sf_count < 16) begin
+            $display("ERROR too few BMC-checked subframes n=%0d", bmc_sf_count);
             errors = errors + 1;
         end
         // left-only input must not produce right-channel energy
@@ -195,7 +263,7 @@ module tb_i2s_spdif_fifo;
         end
 
         if (errors == 0)
-            $display("RESULT: PASS tb_i2s_spdif_fifo (channel-aware L/R + order + rd_und wiring)");
+            $display("RESULT: PASS tb_i2s_spdif_fifo (I2S->FIFO->PEQ->SPDIF, channel routing, BMC/parity/VU)");
         else
             $display("RESULT: FAIL tb_i2s_spdif_fifo errors=%0d", errors);
         $finish;
