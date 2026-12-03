@@ -33,7 +33,9 @@ module i2s_spdif_fifo #(
 );
 
     // BCLK-domain reset for independent input clock.
-    reg [7:0] wpor = 8'd0;
+    /* verilator lint_off PROCASSINIT */
+    reg [7:0] wpor = 8'd0;   // POR counter: no reset branch, init IS the reset
+    /* verilator lint_on PROCASSINIT */
     always @(posedge bclk) begin
         if (!(&wpor))
             wpor <= wpor + 8'd1;
@@ -152,7 +154,9 @@ module i2s_spdif_fifo #(
         .level_max(level_max)
     );
 
-    wire [31:0] dbg_out_clip;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [31:0] dbg_out_clip;   // only [3:0] carried to dbg_core; rest is diagnostic headroom
+    /* verilator lint_on UNUSEDSIGNAL */
 
     spdif_tx #(
         .VOLUME_GAIN_Q8(VOLUME_GAIN_Q8),
@@ -171,10 +175,12 @@ module i2s_spdif_fifo #(
     );
 
     // Keep each diagnostic bus in a single clock domain; spdif_debug syncs
-    // them into mclk before packing a JTAG channel.  The 8'hB1 tag loses its
-    // upper nibble in the 32-bit port; spdif_debug only uses [27:12] peak,
-    // [11:8] clip, [7:4] drop and [3:0] jump.
-    assign dbg_bclk = {8'hB1, in_peak_pos[15:0],
+    // them into mclk before packing a JTAG channel.  Exactly 32 bits: the
+    // 4-bit tag is 4'h1 (the old 8'hB1 tag kept only its low nibble when the
+    // 36-bit expression was truncated into this 32-bit port, so behavior is
+    // unchanged); spdif_debug uses [27:12] peak, [11:8] clip, [7:4] drop and
+    // [3:0] jump.
+    assign dbg_bclk = {4'h1, in_peak_pos[15:0],
                        in_clip_sat[3:0],
                        wr_drop_sat[3:0],
                        in_jump_sat[3:0]};

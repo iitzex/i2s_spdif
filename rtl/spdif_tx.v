@@ -5,6 +5,9 @@
 // sample is scaled by VOLUME_GAIN_Q8 (256 = bit-transparent); a 24-bit sample
 // bypasses gain and carries its low nibble in the AUX slot.
 // Self-contained 64-half-cell subframe scheduling (128 clk per subframe).
+
+`timescale 1ns / 1ps
+
 module spdif_tx #(
     parameter AUDIO_WIDTH    = 16,
     parameter VOLUME_GAIN_Q8 = 256,  // 256=100%; 230=~90%; 224=87.5% (3-bit); 205=80%
@@ -46,8 +49,8 @@ module spdif_tx #(
     // Elastic behaviour: if the async FIFO runs dry, repeat the previous
     // sample instead of holding the BMC line. A held line loses S/PDIF
     // framing and is audible as a click; a repeated sample is not.
-    reg [AUDIO_WIDTH-1:0] last_sample = {AUDIO_WIDTH{1'b0}};
-    reg                   last_ch     = 1'b0;
+    reg [AUDIO_WIDTH-1:0] last_sample;
+    reg                   last_ch;
     wire tx_valid = sample_valid || tx_active;
     wire [AUDIO_WIDTH-1:0] tx_sample = sample_valid ? sample_in : last_sample;
     wire start_tx = tx_valid && (half_cnt == 6'd0);
@@ -78,7 +81,7 @@ module spdif_tx #(
         // sample_pop at start_tx; the IP wrapper hands off a register), so
         // capturing it at start_tx is timing-equivalent but removes the BRAM
         // clk-to-q and the tx_sample mux from the critical path.
-        reg signed [15:0] sample_gain_r = 16'sd0;
+        reg signed [15:0] sample_gain_r;
         always @(posedge clk) begin
             if (!reset_n)
                 sample_gain_r <= 16'sd0;
@@ -101,7 +104,7 @@ module spdif_tx #(
         assign aux     = 4'b0;
 
         // Count would-be full-scale output samples; gain<1 keeps this at 0.
-        reg [31:0] out_clip = 32'd0;
+        reg [31:0] out_clip;
         always @(posedge clk) begin
             if (!reset_n)
                 out_clip <= 32'd0;
@@ -126,30 +129,31 @@ module spdif_tx #(
     wire c_bit = (c_frame == 8'd2) || (c_frame == 8'd32) ||
                  (c_frame == 8'd33) || (c_frame == 8'd35);
 
-    wire [27:0] sf_base = {1'b0, c_bit, 2'b00, audio20, aux};
+    wire [26:0] sf_base = {c_bit, 2'b00, audio20, aux};  // old bit27 was a constant 0, never encoded
 
     wire [2:0] start_pre =
         (cur_ch == 1'b1) ? PRE_Y :
         ((frame_cnt == 8'd0) ? PRE_Z : PRE_X);
 
     reg [7:0] pre_pattern;
-    reg [7:0] pre_pattern_start;
     always @(*) begin
         case (pre_tx)
             PRE_Z:    pre_pattern = 8'b11101000;
             PRE_X:    pre_pattern = 8'b11100010;
             default:  pre_pattern = 8'b11100100;
         endcase
-        case (start_pre)
-            PRE_Z:    pre_pattern_start = 8'b11101000;
-            PRE_X:    pre_pattern_start = 8'b11100010;
-            default:  pre_pattern_start = 8'b11100100;
-        endcase
     end
 
+    // All three preamble patterns begin with 111, so the first half-cell of a
+    // subframe always drives 1 (XORed with the pre-edge line state).  This
+    // replaces the old 8-bit pre_pattern_start table whose only used bit was
+    // [7]; the encoder crosscheck tests verify the preamble bit-for-bit.
+    wire pre_start_msb = 1'b1;
+
     wire is_preamble = (half_cnt < 6'd8);
-    wire [4:0] data_idx = (half_cnt >= 6'd8) ? ((half_cnt - 6'd8) >> 1) : 5'd0;
-    wire phase = (half_cnt - 6'd8) & 1'b1;
+    wire [5:0] half_sub = half_cnt - 6'd8;   // two's complement below 8
+    wire [4:0] data_idx = (half_cnt >= 6'd8) ? half_sub[5:1] : 5'd0;
+    wire       phase    = half_sub[0];       // bit0 of (x-8) == bit0 of x
     wire data_bit = sf_data_tx[data_idx];
     wire half_out = is_preamble ?
                     (pre_pattern[3'd7 - half_cnt[2:0]] ^ pre_inv) :
@@ -172,8 +176,8 @@ module spdif_tx #(
             // First half-cell of preamble. rd_data from FIFO is valid next cycle.
             pre_tx    <= start_pre;
             pre_inv   <= line_state;
-            spdif_out <= pre_pattern_start[3'd7] ^ line_state;
-            line_state <= pre_pattern_start[3'd7] ^ line_state;
+            spdif_out <= pre_start_msb ^ line_state;
+            line_state <= pre_start_msb ^ line_state;
             last_sample <= tx_sample;
             last_ch    <= cur_ch;
             tx_active <= 1'b1;

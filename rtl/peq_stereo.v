@@ -41,7 +41,7 @@ module peq_stereo #(
     output wire [3:0]         dbg_peq_clip   // max saturation count across channels
 );
 
-    reg out_ch = 1'b0;   // channel whose filter output is selected
+    reg out_ch;          // channel whose filter output is selected
 
     wire signed [15:0] y_ch0;
     wire signed [15:0] y_ch1;

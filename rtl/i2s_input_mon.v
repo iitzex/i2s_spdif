@@ -43,7 +43,10 @@ module i2s_input_mon (
                 if (((sample == 16'sd32767) || (sample == -16'sd32768)) &&
                     (clip_sat != 4'd15))
                     clip_sat <= clip_sat + 4'd1;
+                // temp used immediately; blocking is intentional here
+                /* verilator lint_off BLKSEQ */
                 diff = sample - prev;
+                /* verilator lint_on BLKSEQ */
                 if (((diff > 17'sd60000) || (diff < -17'sd60000)) &&
                     (jump_sat != 4'd15))
                     jump_sat <= jump_sat + 4'd1;

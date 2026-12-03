@@ -27,7 +27,9 @@
 module jtag_debug #(
     parameter CHANNELS = 8
 ) (
-    input wire [CHANNELS*32-1:0] probes
+    /* verilator lint_off UNUSEDSIGNAL */
+    input wire [CHANNELS*32-1:0] probes  // used only outside SIM (JTAGG body)
+    /* verilator lint_on UNUSEDSIGNAL */
 );
 
 `ifndef SIM

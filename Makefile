@@ -142,6 +142,15 @@ $(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(RTL_CORE) rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
+# ---- Verilator lint (P2/P3 hygiene; non-fail, baseline is current count) ---
+# verilator --lint-only -Wall -DSIM over the board RTL.  Warnings are reported
+# but do NOT fail the build; fix them incrementally and lower the count.
+LINT_SRC = $(BOARD_SRC)
+
+lint:
+	verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) || true
+	@verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) 2>&1 | grep -c '%Warning' | xargs -I{} echo "lint warnings: {}"
+
 # ---- P3-2 (A) 24-bit capture -> top16 + PEQ + out16 + gain224 --------------
 P32_TB  = tb/tb_p3_24bit_capture.v
 P32_BIN = tb_p3_24bit_capture

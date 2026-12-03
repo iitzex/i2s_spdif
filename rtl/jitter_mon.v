@@ -38,14 +38,14 @@ module jitter_mon (
 
     // ---- d20: both-edge interval ------------------------------------------
     // Expected 4 (data=1), 8 (data=0), or 12 (preamble) ref_clk cycles.
-    reg d20_meta = 1'b0, d20_sync = 1'b0, d20_prev = 1'b0;
-    reg d20_seen = 1'b0;
-    reg [7:0]  d20_cnt = 8'd0;
-    reg [3:0]  d20_min = 4'd0;   // 0 means "not yet captured"
-    reg [3:0]  d20_max = 4'd0;
-    reg [15:0] d20_other = 16'd0;
-    reg [7:0]  d20_last_bad = 8'd0;
-    reg [7:0]  d20_bad_cnt = 8'd0;
+    reg d20_meta, d20_sync, d20_prev;
+    reg d20_seen;
+    reg [7:0]  d20_cnt;
+    reg [3:0]  d20_min;           // 0 means "not yet captured"
+    reg [3:0]  d20_max;
+    reg [15:0] d20_other;
+    reg [7:0]  d20_last_bad;
+    reg [7:0]  d20_bad_cnt;
 
     // On the edge cycle cnt is also incremented, so the elapsed interval
     // is the pre-increment count plus one.
@@ -96,14 +96,14 @@ module jitter_mon (
 
     // ---- b1: rising-edge interval -----------------------------------------
     // Expected 8 ref_clk cycles for a 50% duty BCLK.
-    reg b1_meta = 1'b0, b1_sync = 1'b0, b1_prev = 1'b0;
-    reg b1_seen = 1'b0;
-    reg [7:0]  b1_cnt = 8'd0;
-    reg [3:0]  b1_min = 4'd0;
-    reg [3:0]  b1_max = 4'd0;
-    reg [15:0] b1_dev = 16'd0;
-    reg [7:0]  b1_last_bad = 8'd0;
-    reg [7:0]  b1_bad_cnt = 8'd0;
+    reg b1_meta, b1_sync, b1_prev;
+    reg b1_seen;
+    reg [7:0]  b1_cnt;
+    reg [3:0]  b1_min;
+    reg [3:0]  b1_max;
+    reg [15:0] b1_dev;
+    reg [7:0]  b1_last_bad;
+    reg [7:0]  b1_bad_cnt;
 
     wire [7:0] b1_iv = b1_cnt + 8'd1;
 

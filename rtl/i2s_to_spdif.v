@@ -19,6 +19,8 @@
 // Reference:
 //   IEC 60958-1:2021 4.1-4.3 (subframe / biphase-mark / preamble table)
 
+`timescale 1ns / 1ps
+
 module i2s_to_spdif #(
     parameter AUDIO_WIDTH = 16,         // 16 or 24
     parameter I2S_DELAY   = 0           // 1 = standard I2S (MSB 1 BCLK after LRCK)
@@ -104,10 +106,15 @@ module i2s_to_spdif #(
         .reset_n(reset_n),
         .sample_valid(tx_valid_hold),
         .sample_in(tx_sample),
-        .sample_pop(),
+        // outputs are not observed in the IP wrapper; unused_* names are
+        // exempt from verilator UNUSEDSIGNAL
+        .sample_pop(unused_sample_pop),
         .spdif_out(spdif_out),
-        .dbg_out_clip(),
-        .dbg_packed_sample()
+        .dbg_out_clip(unused_out_clip),
+        .dbg_packed_sample(unused_packed_sample),
+        // CHANNEL_FROM_SAMPLE defaults to 0, so sample_ch is ignored here
+        .sample_ch(1'b0),
+        .underrun(unused_underrun)
     );
 
 endmodule

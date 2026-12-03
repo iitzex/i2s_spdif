@@ -22,8 +22,8 @@ module cdc_snapshot #(
     output reg  [WIDTH-1:0] dout
 );
 
-    reg [WIDTH-1:0] snap   = {WIDTH{1'b0}};
-    reg             toggle = 1'b0;
+    reg [WIDTH-1:0] snap;
+    reg             toggle;
 
     always @(posedge src_clk) begin
         if (!src_rst_n) begin
@@ -35,9 +35,9 @@ module cdc_snapshot #(
         end
     end
 
-    reg toggle_meta = 1'b0;
-    reg toggle_sync = 1'b0;
-    reg toggle_d    = 1'b0;
+    reg toggle_meta;
+    reg toggle_sync;
+    reg toggle_d;
 
     always @(posedge dst_clk) begin
         if (!dst_rst_n) begin

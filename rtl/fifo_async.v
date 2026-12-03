@@ -24,15 +24,15 @@ module fifo_async #(
 
     reg [WIDTH-1:0] mem [0:DEPTH-1];
 
-    reg [ADDR_W:0] wr_ptr_bin  = {(ADDR_W+1){1'b0}};
-    reg [ADDR_W:0] wr_ptr_gray = {(ADDR_W+1){1'b0}};
-    reg [ADDR_W:0] rd_ptr_bin  = {(ADDR_W+1){1'b0}};
-    reg [ADDR_W:0] rd_ptr_gray = {(ADDR_W+1){1'b0}};
+    reg [ADDR_W:0] wr_ptr_bin;
+    reg [ADDR_W:0] wr_ptr_gray;
+    reg [ADDR_W:0] rd_ptr_bin;
+    reg [ADDR_W:0] rd_ptr_gray;
 
-    reg [ADDR_W:0] wr_ptr_gray_meta = {(ADDR_W+1){1'b0}};
-    reg [ADDR_W:0] wr_ptr_gray_sync = {(ADDR_W+1){1'b0}};
-    reg [ADDR_W:0] rd_ptr_gray_meta = {(ADDR_W+1){1'b0}};
-    reg [ADDR_W:0] rd_ptr_gray_sync = {(ADDR_W+1){1'b0}};
+    reg [ADDR_W:0] wr_ptr_gray_meta;
+    reg [ADDR_W:0] wr_ptr_gray_sync;
+    reg [ADDR_W:0] rd_ptr_gray_meta;
+    reg [ADDR_W:0] rd_ptr_gray_sync;
 
     wire [ADDR_W:0] wr_ptr_bin_next  = wr_ptr_bin + 1'b1;
     wire [ADDR_W:0] rd_ptr_bin_next  = rd_ptr_bin + 1'b1;

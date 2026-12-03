@@ -47,12 +47,13 @@ module peq_biquad #(
     // TDF2 state accumulators, same Q15 scale as coeff*sample.
     reg signed [39:0] s1, s2;
 
-    // y = b0*x + s1, rounded to nearest integer sample, then saturated.
-    // P1-2: add half-LSB (1 << (QSHIFT-1)) before the arithmetic shift to
-    // round instead of truncating toward -inf; saturation is unchanged.
+    // y = b0*x + s1, truncated toward -inf, then saturated.
+    // NOTE: round-to-nearest (+half LSB before the shift) was evaluated and
+    // REVERTED: for this coefficient set it parks the zero-input limit cycle
+    // at -23 LSB (-63 dBFS) vs -2 LSB (-84 dBFS) for truncation (unit TB
+    // measures the tail; see tb_peq_biquad and the P1-2 review notes).
     wire signed [39:0] y_acc   = sample_in * B0 + s1;
-    wire signed [39:0] y_round = y_acc + (40'sd1 << (QSHIFT-1));
-    wire signed [39:0] y_shift = y_round >>> QSHIFT;
+    wire signed [39:0] y_shift = y_acc >>> QSHIFT;
     wire signed [15:0] y_sat =
         (y_shift > 40'sd32767)  ? 16'sd32767 :
         (y_shift < -40'sd32768) ? -16'sd32768 :

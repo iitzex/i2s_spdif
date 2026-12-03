@@ -29,8 +29,7 @@ module tb_fifo_read_ctrl;
     fifo_read_ctrl #(
         .ADDR_W(10),
         .PREFILL_WORDS(8),
-        .UNDERFILL_WORDS(4),
-        .COUNTER_STOP(16'd16)
+        .UNDERFILL_WORDS(4)
     ) dut (
         .clk(clk),
         .reset_n(reset_n),

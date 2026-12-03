@@ -12,14 +12,16 @@
 module fifo_read_ctrl #(
     parameter integer      ADDR_W          = 10,
     parameter integer      PREFILL_WORDS   = 32,
-    parameter integer      UNDERFILL_WORDS = 8,
-    parameter [15:0]       COUNTER_STOP    = 16'd32767
+    parameter integer      UNDERFILL_WORDS = 8
 )(
     input  wire       clk,
     input  wire       reset_n,
     input  wire       rd_valid,
+    // kept for interface stability; the underrun source is now tx_underrun
+    /* verilator lint_off UNUSEDSIGNAL */
     input  wire       sample_pop,
     input  wire       empty,
+    /* verilator lint_on UNUSEDSIGNAL */
     input  wire       tx_underrun,   // subframe started with no fresh sample
     input  wire [ADDR_W:0] rd_level,  // FIFO occupancy in words
     output wire       ready,
@@ -29,15 +31,19 @@ module fifo_read_ctrl #(
     output reg  [ADDR_W:0] level_max
 );
 
-    reg prefilled = 1'b0;
+    reg prefilled;
+
+    // sized copies of the threshold parameters (verilator -Wall clean)
+    localparam [ADDR_W:0] PREFILL_LEVEL   = PREFILL_WORDS[ADDR_W:0];
+    localparam [ADDR_W:0] UNDERFILL_LEVEL = UNDERFILL_WORDS[ADDR_W:0];
 
     always @(posedge clk) begin
         if (!reset_n)
             prefilled <= 1'b0;
         else if (!prefilled) begin
-            if (rd_level >= PREFILL_WORDS)
+            if (rd_level >= PREFILL_LEVEL)
                 prefilled <= 1'b1;
-        end else if (rd_level < UNDERFILL_WORDS) begin
+        end else if (rd_level < UNDERFILL_LEVEL) begin
             prefilled <= 1'b0;
         end
     end

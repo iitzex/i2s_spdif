@@ -37,7 +37,9 @@ module spdif_debug (
 );
 
 // ---- external-label diagnostics, synchronized into mclk ------------------
-wire [31:0] dbg_bclk_sync;
+/* verilator lint_off UNUSEDSIGNAL */
+wire [31:0] dbg_bclk_sync;  // only [11:0] packed (clip/drop/jump); tag/peak not carried
+/* verilator lint_on UNUSEDSIGNAL */
 wire [7:0]  dbg_core_sync;
 wire [3:0]  dbg_peq_clip_sync;
 wire [15:0] tx_exp_sync;
@@ -83,9 +85,13 @@ cdc_snapshot #(.WIDTH(11)) u_sync_fifo_max (
 // actually packed. tx_exp_sync is settled well before d20_valid asserts.
 // Count only after lock: the decoder can emit one false-preamble sample
 // during startup, and the saturating counter is not cleared until POR.
-wire [23:0] d20_sample;
+/* verilator lint_off UNUSEDSIGNAL */
+wire [23:0] d20_sample;     // only [23:8] compared; low byte is AUX padding
+/* verilator lint_on UNUSEDSIGNAL */
 wire        d20_valid;
-wire [2:0]  d20_pre;
+/* verilator lint_off UNUSEDSIGNAL */
+wire [2:0]  d20_pre;        // decoded but not packed into a JTAG channel; kept for probing
+/* verilator lint_on UNUSEDSIGNAL */
 wire        d20_lock;
 
 spdif_rx_probe u_rx_d20 (
@@ -94,9 +100,9 @@ spdif_rx_probe u_rx_d20 (
     .pre(d20_pre), .lock(d20_lock)
 );
 
-reg [7:0]  d20_mismatch = 8'd0;
-reg [7:0]  d20_unlock   = 8'd0;
-reg        d20_lock_q   = 1'b0;
+reg [7:0]  d20_mismatch;
+reg [7:0]  d20_unlock;
+reg        d20_lock_q;
 
 always @(posedge mclk) begin
     if (!reset_e2_n) begin
