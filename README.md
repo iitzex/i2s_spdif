@@ -291,7 +291,7 @@ ch0 仍是 TAP reset 後的 ER1 預設頻道。
 | ch2 | `{C2, d20_min, d20_max, d20_anomaly_cnt}`：d20 both-edge interval |
 | ch3 | `{C3, b1_min, b1_max, b1_anomaly_cnt}`：BCLK rising interval |
 | ch4 | `{C4, d20_last_bad, b1_last_bad, d20_bad_cnt, b1_bad_cnt}` |
-| ch5 | `{C5, 4'h0, peq_clip[3:0], 4'h0, 4'h0}`：PEQ 飽和事件（左右 max） |
+| ch5 | `{C5, 4'h0, peq_clip[3:0], 1'b0, d20_pre[2:0], 4'h0}`：PEQ 飽和事件 + 解碼 preamble（Z=0/X=1/Y=2，可用左-only 音源驗 L/R） |
 | ch6/ch7 | `0x5A5A5A5A` / `0xA5A5A5A5` 簽名（用來驗證選到正確 channel） |
 | ch8 | `{F1, 1'b0, fifo_level_min[10:0], 1'b0, fifo_level_max[10:0]}` |
 | ch9 | `{F2, 5'h0, fifo_level[10:0], 8'h00}`：目前佔用量 |
@@ -435,8 +435,6 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
 - `CHANNEL_FROM_SAMPLE=1` 下 `spdif_tx` 的自由 `channel` 計數器在板級是
   dead code，但 IP wrapper（`C_FRAME_MODE=1`、`CHANNEL_FROM_SAMPLE=0`）
   需要，保留共用。
-- `spdif_rx_probe.d20_pre`（Z/X/Y）已解出但未上 JTAG；硬體 L/R 驗證需
-  暫時把它接到一個 channel 或靠 left-only 來源。
 - **新 pinmap（K18/T18/R17/M17）實體接線未驗**；`make flash` 前請用
   示波確認 `n18/g20/k20/l20`/`d20` 與外部來源接線。
 - 單元 testbench（`tb_spdif_tx` / `tb_i2s_rx` / `tb_fifo_async`）尚未整合

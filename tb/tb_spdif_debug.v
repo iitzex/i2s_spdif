@@ -128,6 +128,10 @@ module tb_spdif_debug;
         check(ch4[31:24] == 8'hC4, "ch4 signature");
         check(ch4[23:0]  == 24'd0, "ch4 bad-interval stats clean");
 
+        // ch5 = {C5, peq_clip[11:8], 0, d20_pre[6:4]}; pre is Z=0/X=1/Y=2
+        check(ch5[31:16] == 16'h00C5, "ch5 signature");
+        check(ch5[11:8]  == 4'd0,     "ch5 peq_clip clean");
+        check(ch5[6:4]   <= 3'd2,     "ch5 d20_pre in range");
         check(ch6 == 32'h5A5A5A5A, "ch6 signature");
         check(ch7 == 32'hA5A5A5A5, "ch7 signature");
 

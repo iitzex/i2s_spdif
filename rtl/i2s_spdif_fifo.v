@@ -1,5 +1,6 @@
 // Independent-clock I2S -> async BRAM FIFO -> parametric EQ -> S/PDIF.
-// Output subframe rate is core_clk/128. Source Fs and output Fs must match
+// Output subframe rate is core_clk/64 (= 2*Fs, L and R interleave).
+// Source Fs and output Fs must match
 // on average for FIFO level not to drift; this is not sample-rate conversion.
 //
 // This module is wiring only: i2s_rx captures, fifo_async buffers, peq_stereo

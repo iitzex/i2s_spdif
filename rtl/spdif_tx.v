@@ -4,7 +4,8 @@
 // Pops one parallel sample per subframe when sample_valid is high. A 16-bit
 // sample is scaled by VOLUME_GAIN_Q8 (256 = bit-transparent); a 24-bit sample
 // bypasses gain and carries its low nibble in the AUX slot.
-// Self-contained 64-half-cell subframe scheduling (128 clk per subframe).
+// Self-contained 64-half-cell subframe scheduling: one half-cell per clk,
+// 64 clk per subframe (frame = L+R = 128 clk = Fs at core_clk = 128*Fs).
 
 `timescale 1ns / 1ps
 

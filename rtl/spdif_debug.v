@@ -148,7 +148,7 @@ wire [31:0] probe_ch1 = {8'h5A, 4'b0000,
 wire [31:0] probe_ch2 = d20_jitter_stat;
 wire [31:0] probe_ch3 = b1_jitter_stat;
 wire [31:0] probe_ch4 = jitter_bad_stat;
-wire [31:0] probe_ch5 = {16'hC5, 4'h0, dbg_peq_clip_sync, 4'h0, 4'h0}; // PEQ clip
+wire [31:0] probe_ch5 = {16'hC5, 4'h0, dbg_peq_clip_sync, 1'b0, d20_pre, 4'h0}; // PEQ clip + decoded preamble Z/X/Y
 wire [31:0] probe_ch6 = 32'h5A5A5A5A;
 wire [31:0] probe_ch7 = 32'hA5A5A5A5;
 // P2-2 FIFO level telemetry (P2-1 snapshot-CDC)
