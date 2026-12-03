@@ -99,9 +99,9 @@ spdif_debug（全在 mclk 域）→ jtag_debug（JTAGG hard primitive）→ host
 | `tb.v` | self-checking testbench：接 `bmc_check`，檢查 preamble / audio / parity / V/U |
 | `tb_spdif_crosscheck.v` | 原始 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
 | `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
-| `tb_jitter_mon.v` / `rx_probe_tb.v` | `jitter_mon` / `spdif_rx_probe` 的仿真 testbench |
+| `tb_jitter_mon.v` | `jitter_mon` 的仿真 testbench（`spdif_rx_probe` 由 `tb_spdif_tx` / board-path TB 覆蓋） |
 | `replay_tb.v` | 文字檔回放 I2S frame + VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
-| `tb_spdif_tx.v` / `tb_i2s_rx.v` / `tb_fifo_async.v` / `sine_tb.v` | 單元 testbench（手動 iverilog 編譯，Makefile 未整合；`sine_tb` 早期測試，保留供參考） |
+| `tb_spdif_tx.v` / `tb_i2s_rx.v` / `tb_fifo_async.v` | 單元 testbench（手動 iverilog 編譯，Makefile 未整合） |
 | `tb_peq_biquad.v` | `peq_biquad` 單元自我檢查：impulse response（bit-exact）、穩定性、飽和；`make sim_peq` |
 | `tb_peq_stereo.v` | `peq_stereo` 自我檢查：交錯 L/R 下 1 kHz +3 dB、2 kHz 近平坦、靜音聲道無串音；`make sim_peq` |
 | `tb_i2s_input_mon.v` | `i2s_input_mon` 自我檢查：peak 只追正值、clip/jump 計數、drop 飽和；`make sim_path` |
