@@ -439,8 +439,6 @@ DAC           -> 補上與 DSPi 相同的 channel status 後實際出聲（使�
   暫時把它接到一個 channel 或靠 left-only 來源。
 - **新 pinmap（K18/T18/R17/M17）實體接線未驗**；`make flash` 前請用
   示波確認 `n18/g20/k20/l20`/`d20` 與外部來源接線。
-- `make sim_debug` 基線即有 ch2/ch3/ch4 三個 signature 檢查失敗
-  （`e344655` 之前就存在，非近期改動引入；未在必過清單）。
 - 單元 testbench（`tb_spdif_tx` / `tb_i2s_rx` / `tb_fifo_async`）尚未整合
   進 Makefile，需手動 `iverilog` 編譯；其餘皆有 make target。
 - level min/max 只到 ch8/ch9 的 11-bit；長時間漂移量測尚未執行

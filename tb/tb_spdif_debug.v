@@ -112,9 +112,21 @@ module tb_spdif_debug;
         check(ch1[11:8]  == 4'd2, "ch1 wr_drop field");
         check(ch1[7:4]   == 4'd5, "ch1 rd_und field");
         check(ch1[3:0]   == 4'd3, "ch1 in_jump field");
-        check(ch2 == 32'h5A5A5A5A, "ch2 signature");
-        check(ch3 == 32'h5A5A5A5A, "ch3 signature");
-        check(ch4 == 32'h5A5A5A5A, "ch4 signature");
+        // ch2/ch3/ch4 are the jitter-stat data channels ({C2/C3/C4, min, max,
+        // counter}); the 5A5A signature lives on ch6 only.  On this TB's clean
+        // clocks: d20 both-edge intervals span 4 (bit=1) / 8 (bit=0) / 12
+        // (preamble) ref_clk cycles, BCLK rising interval is 8, and no bad
+        // intervals are recorded.  Values match the flashed board exactly.
+        check(ch2[31:24] == 8'hC2, "ch2 signature");
+        check(ch2[23:20] == 4'd4,  "ch2 d20 interval min");
+        check(ch2[19:16] == 4'd12, "ch2 d20 interval max");
+        check(ch2[15:0]  == 16'd0, "ch2 d20 anomaly count");
+        check(ch3[31:24] == 8'hC3, "ch3 signature");
+        check(ch3[23:20] == 4'd8,  "ch3 bclk interval min");
+        check(ch3[19:16] == 4'd8,  "ch3 bclk interval max");
+        check(ch3[15:0]  == 16'd0, "ch3 bclk deviation count");
+        check(ch4[31:24] == 8'hC4, "ch4 signature");
+        check(ch4[23:0]  == 24'd0, "ch4 bad-interval stats clean");
 
         check(ch6 == 32'h5A5A5A5A, "ch6 signature");
         check(ch7 == 32'hA5A5A5A5, "ch7 signature");
