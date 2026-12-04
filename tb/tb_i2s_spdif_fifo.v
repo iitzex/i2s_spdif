@@ -29,6 +29,7 @@ module tb_i2s_spdif_fifo;
     reg i2s_data = 1'b0;
 
     wire spdif_out;
+    wire led_n;
     wire [7:0] dbg_core;
     wire [3:0] rd_und = dbg_core[3:0];
 
@@ -54,7 +55,8 @@ module tb_i2s_spdif_fifo;
         .fifo_rd_valid(),
         .dbg_bclk(),
         .dbg_core(dbg_core),
-        .dbg_packed_sample()
+        .dbg_packed_sample(),
+        .led_n(led_n)
     );
 
     wire dec_clk = ~core_clk;
@@ -217,6 +219,11 @@ module tb_i2s_spdif_fifo;
         for (i = 0; i < 40; i = i + 1) begin
             send_slot(1'b0, 16'h2000);   // left-only nonzero
             send_slot(1'b1, 16'h0000);   // right silent
+        end
+        if (dut.u_activity_led.led_level < 8'd20) begin
+            $display("ERROR U16 activity level did not follow I2S input: %0d",
+                     dut.u_activity_led.led_level);
+            errors = errors + 1;
         end
 
         order_check = 1'b1;

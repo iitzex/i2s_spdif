@@ -30,7 +30,8 @@ module i2s_spdif_fifo #(
     // P2-2 FIFO level telemetry (core_clk)
     output wire [FIFO_ADDR_W:0] dbg_fifo_level,
     output wire [FIFO_ADDR_W:0] dbg_fifo_min,
-    output wire [FIFO_ADDR_W:0] dbg_fifo_max
+    output wire [FIFO_ADDR_W:0] dbg_fifo_max,
+    output wire led_n
 );
 
     // BCLK-domain reset for independent input clock.
@@ -106,6 +107,16 @@ module i2s_spdif_fifo #(
         .clip_sat(in_clip_sat),
         .drop_sat(wr_drop_sat),
         .jump_sat(in_jump_sat)
+    );
+
+    i2s_activity_led u_activity_led (
+        .core_clk(core_clk),
+        .reset_n(core_reset_n),
+        .sample_clk(bclk),
+        .sample_reset_n(wrst_n),
+        .sample_valid(wr_en),
+        .sample(fifo_wr16),
+        .led_n(led_n)
     );
 
     // ---- parametric EQ between the async FIFO and the S/PDIF encoder ------

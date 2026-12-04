@@ -30,7 +30,8 @@ module top_i2s_spdif #(
     output wire k20,   // bclk
     output wire l20,   // data
     output wire n18,   // mclk
-    output wire d20    // spdif_out
+    output wire d20,   // spdif_out
+    output wire led_n  // Colorlight i5 user LED on U16, active low
 );
 
     // ---- direct pass-through ----------------------------------------------
@@ -108,7 +109,8 @@ module top_i2s_spdif #(
         .dbg_peq_clip(dbg_peq_clip),
         .dbg_fifo_level(dbg_fifo_level),
         .dbg_fifo_min(dbg_fifo_min),
-        .dbg_fifo_max(dbg_fifo_max)
+        .dbg_fifo_max(dbg_fifo_max),
+        .led_n(led_n)
     );
 
     // Retimes d20 in the PIO output register. This adds exactly one core_clk

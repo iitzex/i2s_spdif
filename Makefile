@@ -34,6 +34,7 @@ TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
 BOARD_SRC = rtl/spdif_tx.v rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v \
+	rtl/i2s_activity_led.v \
 	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
 	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v
 
@@ -60,7 +61,7 @@ $(BUILD)/$(I2S_RX_BIN): $(I2S_RX_TB) rtl/i2s_rx.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
 # ---- Board-path simulation -------------------------------------------------
-sim: sim_i2s_rx sim_board sim_cdc sim_crosscheck
+sim: sim_i2s_rx sim_board sim_cdc sim_crosscheck sim_activity
 	@echo "ALL SIMS PASS (board path, I2S capture, CDC, encoder crosscheck)"
 
 # ---- Encoder cross-check: original golden vs spdif_tx ---------------------
@@ -119,6 +120,15 @@ sim_path: $(BUILD)/$(INPUT_MON_BIN) $(BUILD)/$(READ_CTRL_BIN)
 	$(VVP) $(BUILD)/$(INPUT_MON_BIN)
 	$(VVP) $(BUILD)/$(READ_CTRL_BIN)
 
+ACTIVITY_TB  = tb/tb_i2s_activity_led.v
+ACTIVITY_BIN = tb_i2s_activity_led
+
+sim_activity: $(BUILD)/$(ACTIVITY_BIN)
+	$(VVP) $(BUILD)/$(ACTIVITY_BIN)
+
+$(BUILD)/$(ACTIVITY_BIN): $(ACTIVITY_TB) rtl/i2s_activity_led.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
+
 $(BUILD)/$(INPUT_MON_BIN): tb/tb_i2s_input_mon.v rtl/i2s_input_mon.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
@@ -133,7 +143,7 @@ sim_board: $(BUILD)/$(BOARD_BIN)
 	$(VVP) $(BUILD)/$(BOARD_BIN)
 
 $(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
-	rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
@@ -154,7 +164,7 @@ sim_p3_2a: $(BUILD)/$(P32_BIN)
 	$(VVP) $(BUILD)/$(P32_BIN)
 
 $(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
-	rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
@@ -190,7 +200,7 @@ replay: $(BUILD)/$(REPLAY_BIN)
 	$(VVP) $(BUILD)/$(REPLAY_BIN) +vcd=$(BUILD)/replay.vcd $(REPLAY_ARGS)
 
 $(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v \
-	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $^
 
@@ -234,5 +244,5 @@ clean:
 	rm -rf $(BUILD) __pycache__
 	rm -f $(UNIT_BINS) *.vcd replay_trigger.txt
 
-.PHONY: all sim sim_i2s_rx sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter sim_peq sim_path replay synth synth-board pnr build flash sram \
+.PHONY: all sim sim_i2s_rx sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter sim_peq sim_path sim_activity replay synth synth-board pnr build flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean sim_unit

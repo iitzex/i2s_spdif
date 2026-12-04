@@ -36,6 +36,7 @@ self-checking testbench、verilator lint，以及 Colorlight i5
        │（同一組外部 I2S 也餵音訊路徑）
        ▼
 i2s_rx（bclk 域，輸出 {wr_channel, sample}）
+  └→ i2s_activity_led（樣本振幅 → core_clk PWM → U16）
   → fifo_async（BRAM 1024×17 = 16-bit sample + 1-bit channel，bclk → core_clk；
     讀端輸出 rd_level 佔用量）
   → fifo_read_ctrl（core_clk 域：level-based prefill gate + underrun 計數
@@ -80,6 +81,10 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 - **Observation 跨域用 `cdc_snapshot`**（source 端 snapshot + toggle
   handshake），不是逐 bit 2FF：多 bit 匯流排不會撕裂。monotonic 計數器
   仍建議 JTAG 讀兩次比對。
+- U16 音量燈從 I2S 接收樣本取絕對振幅，以平方律增加亮度對比；約 25% /
+  50% / 100% 振幅分別對應 8% / 27% / 近全亮。有效樣本最低亮度為 4/256；
+  沒新樣本則每約 2.9 ms 降一階，約 0.74 s 平滑熄滅。
+  樣本跨到 `core_clk` 後才更新 PWM，不改動 FIFO 或音訊資料路徑。
 - `d20` 在 PIO 端 IOLOGIC retime（`syn_useioff` 只是 hint，以 build log
   的 `IOLOGIC component d20_ioff...` 為準）。**IOFF 的 Q 不可回饋
   fabric**，否則 nextpnr packing 失敗，故觀測訊號取自 IOFF 之前的 net。
@@ -112,7 +117,8 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | `fifo_read_ctrl.v` | core 域 **level-based prefill gate**（`PREFILL_WORDS`/`UNDERFILL_WORDS`）+ 真 underrun 計數（`tx_underrun`）+ `level_min/level_max` telemetry |
 | `peq_biquad.v` | 單聲道 biquad：TDF2、Q8.15 係數、truncation、飽和；輸出 `clip_sat`（飽和事件計數）。預設 +3 dB @ 1 kHz / Q=2 / Fs≈44.1 kHz |
 | `peq_stereo.v` | 板級 PEQ 外殼：以**真實 channel bit** 選 L/R 各一組獨立 `peq_biquad` 狀態；輸出 `sample_ch_out`（跟樣本同 pipeline）與 `dbg_peq_clip`（左右飽和取 max）。共用一組狀態會讓實際 Fs 變 88.2 kHz（+3 dB 跑到 2 kHz）並造成左右串音 |
-| `top_i2s_spdif.v` | 板級頂層：pass-through、clock、audio path、debug/JTAG 接線。**無外部 reset pin**（各域 POR 自動放行） |
+| `i2s_activity_led.v` | I2S 樣本振幅轉為 U16 active-low PWM 音量燈；無新樣本時平滑衰減 |
+| `top_i2s_spdif.v` | 板級頂層：pass-through、clock、audio path、U16 音量燈、debug/JTAG 接線。**無外部 reset pin**（各域 POR 自動放行） |
 
 ### rtl/（觀測，不影響音訊）
 
@@ -144,6 +150,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | `tb_peq_biquad.v` | `peq_biquad` 單元自我檢查：impulse response（bit-exact，含量化 tail 契約）、穩定性、飽和；`make sim_peq` |
 | `tb_peq_stereo.v` | `peq_stereo` 自我檢查：交錯 L/R 下 1 kHz +3 dB、2 kHz 近平坦、靜音聲道無串音；`make sim_peq` |
 | `tb_i2s_input_mon.v` | `i2s_input_mon` 自我檢查：peak 只追正值、clip/jump 計數、drop 飽和；`make sim_path` |
+| `tb_i2s_activity_led.v` | `i2s_activity_led` 自我檢查：正負振幅、靜音亮度底限、PWM 極性及無樣本衰減；`make sim_activity` |
 | `tb_fifo_read_ctrl.v` | `fifo_read_ctrl` 自我檢查：level-prefill、underfill 重新等待、`rd_valid` gate、underrun 飽和、level min/max；`make sim_path` |
 
 ### host/ 與根目錄
@@ -221,6 +228,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | LRCK | `LRCK` | **T18** | `g20` | 44.1 kHz = Fs |
 | DOUT | `DOUT` | **M17** | `l20` | 16-bit MSB first |
 | S/PDIF out | — | — | `d20` | BMC encoded，`DRIVE=4 SLEWRATE=SLOW`（見 `pins_i5.lpf`） |
+| 音量 LED | `led_n` | — | **U16** | active-low open-drain；亮度依 I2S 樣本振幅 |
 
 > **新 pinmap（K18/T18/R17/M17）的實體接線尚未在板上驗證**；P&R 已確認
 > pin 合法、無 unconstrained。K18 現在只給 MCLK（文件不再聲稱與 reset
