@@ -1,5 +1,13 @@
 # I2S → PEQ → S/PDIF（Colorlight i5）
 
+Open-source ECP5 FPGA audio pipeline for Colorlight i5: I2S capture, async
+FIFO, per-channel parametric EQ, and IEC 60958 consumer S/PDIF output, with
+self-checking simulations and JTAG diagnostics.
+
+[![CI](https://github.com/iitzex/i2s-spdif/actions/workflows/ci.yml/badge.svg)](https://github.com/iitzex/i2s-spdif/actions/workflows/ci.yml)
+
+**License:** [MIT](LICENSE)
+
 標準 I2S（MSB delayed 1 bit、64fs）→ async FIFO → 立體聲參數等化器 →
 IEC 60958 consumer / S/PDIF biphase-mark 單線輸出。包含板級音訊路徑、
 self-checking testbench、verilator lint，以及 Colorlight i5
@@ -88,7 +96,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | `host/` | JTAG 觀測 python 工具 |
 | `out/` | 所有產生檔（TB 執行檔、VCD、json/config/bit）；`make clean` 會整個刪除 |
 | （根目錄） | `Makefile`、`README.md`、`pins_i5.lpf` |
-| （repo 根） | `.github/workflows/i2s-spdif-sim.yml`：CI 跑 `make lint`（non-fail）+ `make -B sim` |
+| `.github/workflows/` | GitHub Actions：執行 lint 與模擬 |
 
 ## 檔案
 
@@ -261,7 +269,7 @@ make clean          # 清除產生檔（整個 out/）
 燒錄使用 `openFPGALoader -c dirtyJtag --freq=6000000`（`DIRTYJTAG_PATH`
 指到 `../looptest`）；板載 flash 為 GigaDevice GD25Q16C（16 Mb）。
 
-CI（`.github/workflows/i2s-spdif-sim.yml`）：裝 iverilog + verilator，
+CI（`.github/workflows/ci.yml`）：裝 iverilog + verilator，
 先 `make lint`（non-fail，只報 warning 數）再 `make -B sim`；不含
 synth/P&R，不碰 `pins_i5.lpf`。
 
@@ -357,8 +365,8 @@ make -B replay REPLAY_ARGS='+trigger=frame +trigger_frame=4 +post=2'
 make -B lint  -> 0 warnings
 make -B build -> IOLOGIC d20_ioff connected; core_clk promoted to global;
                  core_clk fmax 32.11 MHz (PASS @12 MHz, actual 5.6 MHz);
-                 critical path is FIFO BRAM output -> PEQ error-feedback logic
-                 (14.86 ns)
+                 critical path is FIFO BRAM output -> PEQ state update
+                 (31.14 ns total: 19.67 ns logic + 11.47 ns routing)
 make sram     -> SRAM load completed
 make flash    -> write verification and FPGA refresh completed
 JTAG before/after flash -> IDCODE 0x41111043; 3-second payload check CLEAN,
@@ -404,3 +412,7 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
   `jtag_debug` / `spdif_rx_probe` / `jitter_mon` / `i2s_input_mon` /
   `cdc_snapshot`、所有 `dbg_*` port、clip/underrun/level telemetry、
   `d20_pre`、encoder crosscheck 使用的自由 `channel` 計數器。
+
+## License
+
+This project is distributed under the MIT License. See [LICENSE](LICENSE).
