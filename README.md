@@ -37,7 +37,7 @@ self-checking testbench、verilator lint，以及 Colorlight i5
        ▼
 i2s_rx（bclk 域，輸出 {wr_channel, sample}）
   └→ i2s_activity_led（樣本振幅 → core_clk PWM → U16）
-  → fifo_async（BRAM 1024×17 = 16-bit sample + 1-bit channel，bclk → core_clk；
+  → fifo_async（BRAM 2048×17 = 16-bit sample + 1-bit channel，bclk → core_clk；
     讀端輸出 rd_level 佔用量）
   → fifo_read_ctrl（core_clk 域：level-based prefill gate + underrun 計數
     + level min/max telemetry）
@@ -67,9 +67,10 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 - **Channel-aware**：channel bit 由 `i2s_rx` 產生、隨樣本走完整條
   pipeline（FIFO 17-bit → `peq_stereo.sample_ch` → `spdif_tx.sample_ch`），
   不靠 strobe 奇偶推導；掉樣本不會交換 L/R。
-- **Level-based prefill**：`rd_level ≥ PREFILL_WORDS(32)` 才放行、
-  `< UNDERFILL_WORDS(8)` 重新等待；取代舊的 22050-cycle 時間窗
-  （3.9 ms → 約 0.36 ms），source 晚啟動 / pause-resume 會重新 prefill。
+- **FIFO trial**：板級 FIFO 擴為 2048 words，從 1024 words 中點啟動；
+  啟動後不因低水位重新 prefill，直到真正空 FIFO 才產生 underrun。這避免
+  8→32 words 的批次停讀，但不會修正持續的時鐘頻率差；中點只提供雙向
+  buffer headroom，長期漂移仍需時鐘同步或 sample-rate correction。
 - FIFO 空時 `spdif_tx` **重複上一個樣本**而非停線——停線會丟 S/PDIF
   framing、聽起來是 click；重複樣本不會。這個事件以 `underrun` 輸出
   計數進 `rd_und`（JTAG ch1）；`rd_und` 現在是真 underrun 計數
@@ -111,7 +112,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | --- | --- |
 | `spdif_tx.v` | 唯一的 BMC encoder；板級使用 `AUDIO_WIDTH=16`、`CHANNEL_FROM_SAMPLE=1`，preamble/C-bit channel 依據 sample 的 `sample_ch`。輸出 `underrun`（subframe 開始但無新樣本）。16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
 | `i2s_rx.v` | BCLK 取樣；輸出 `wr_data` + `wr_channel`（0=left, 1=right） |
-| `fifo_async.v` | async BRAM FIFO；板級 **WIDTH=17（16-bit sample + channel bit）**、1024 深；讀端輸出 `rd_level` 佔用量（Gray→binary 同步寫指標） |
+| `fifo_async.v` | async BRAM FIFO；板級 **WIDTH=17（16-bit sample + channel bit）**、2048 深；讀端輸出 `rd_level` 佔用量（Gray→binary 同步寫指標） |
 | `i2s_spdif_fifo.v` | 板級音訊路徑接線：`i2s_rx` → `fifo_async` → `peq_stereo` → `spdif_tx`，加上跨域統計、prefill、telemetry；不含演算法 |
 | `i2s_input_mon.v` | BCLK 域輸入統計（peak / clip / drop / jump），飽和計數，只給 JTAG；取樣自進 FIFO 的 top-16（`fifo_wr16`） |
 | `fifo_read_ctrl.v` | core 域 **level-based prefill gate**（`PREFILL_WORDS`/`UNDERFILL_WORDS`）+ 真 underrun 計數（`tx_underrun`）+ `level_min/level_max` telemetry |
@@ -276,6 +277,10 @@ make clean          # 清除產生檔（整個 out/）
 
 燒錄使用 `openFPGALoader -c dirtyJtag --freq=6000000`（`DIRTYJTAG_PATH`
 指到 `../looptest`）；板載 flash 為 GigaDevice GD25Q16C（16 Mb）。
+Bitstream 預設以 `ecppack --compress --freq 38.8` 打包：
+壓縮可縮小檔案，38.8 MHz 配置時鐘用於加快 SPI flash 配置；
+可用 `make build ECPPACK_OPTS="..."` 覆寫。此 sysCONFIG 選項須經板上冷開機
+確認後才算驗證；一般 `make sram` 的 JTAG 載入不驗證 SPI flash 開機路徑。
 
 CI（`.github/workflows/ci.yml`）：裝 iverilog + verilator，
 先 `make lint`（non-fail，只報 warning 數）再 `make -B sim`；不含
@@ -299,8 +304,8 @@ ch0 仍是 TAP reset 後的 ER1 預設頻道。
 | ch4 | `{C4, d20_last_bad, b1_last_bad, d20_bad_cnt, b1_bad_cnt}` |
 | ch5 | `{C5, 4'h0, peq_clip[3:0], 1'b0, d20_pre[2:0], 4'h0}`：PEQ 飽和事件 + 解碼 preamble（Z=0/X=1/Y=2，可用左-only 音源驗 L/R） |
 | ch6/ch7 | `0x5A5A5A5A` / `0xA5A5A5A5` 簽名（用來驗證選到正確 channel） |
-| ch8 | `{F1, 1'b0, fifo_level_min[10:0], 1'b0, fifo_level_max[10:0]}` |
-| ch9 | `{F2, 5'h0, fifo_level[10:0], 8'h00}`：目前佔用量 |
+| ch8 | `{F1, fifo_level_min[11:0], fifo_level_max[11:0]}` |
+| ch9 | `{F2, 4'h0, fifo_level[11:0], 8'h00}`：目前佔用量 |
 
 Headroom 三個訊號互補：`in_clip`（ch1，輸入過載）、`peq_clip`（ch5，
 PEQ 內部飽和）、`out_clip`（ch1，gain 後 full-scale；gain<1 時抓不到
@@ -404,8 +409,8 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
   回應確認；仍需用示波器確認實際腳位的訊號、電位與邊緣。
 - 單元 testbench（`tb_spdif_tx` / `tb_fifo_async`）尚未整合進 Makefile，
   需手動 `iverilog` 編譯；其餘皆有 make target。
-- level min/max 只到 ch8/ch9 的 11-bit；長時間漂移量測尚未執行
-  （P2-2 的「先量再改」前置）。
+- 2048-word FIFO midpoint trial 尚未進行長時間實機漂移/音訊量測；ch8/ch9
+  現提供 12-bit level telemetry。
 - CI 只跑 sim + lint（non-fail），不含 synth/P&R，不驗 LPF pin 合法性。
 
 ## 附註

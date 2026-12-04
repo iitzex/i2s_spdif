@@ -11,7 +11,9 @@ module i2s_spdif_fifo #(
     parameter AUDIO_WIDTH = 16,
     parameter I2S_DELAY   = 1,
     parameter FIFO_ADDR_W = 15,
-    parameter VOLUME_GAIN_Q8 = 230
+    parameter VOLUME_GAIN_Q8 = 230,
+    parameter FIFO_PREFILL_WORDS = 32,
+    parameter FIFO_UNDERFILL_WORDS = 8
 )(
     input  wire core_clk,
     input  wire core_reset_n,
@@ -64,7 +66,7 @@ module i2s_spdif_fifo #(
     // FIFO carries the real per-word channel alongside the sample: 17-bit
     // {wr_channel, sample16}.  i2s_rx already produces wr_channel (0=left,
     // 1=right); it is no longer discarded, so channel is not inferred from
-    // strobe parity.  Depth is unchanged; 1024x17 still fits one DP16KD.
+    // strobe parity. Board depth is 2048x17 (two ECP5 DP16KD blocks).
     wire [16:0] fifo_rd_data;
     wire sample_pop;
     wire [15:0] fifo_wr16 = (AUDIO_WIDTH == 16) ? wr_data[15:0] : wr_data[AUDIO_WIDTH-1:AUDIO_WIDTH-16];
@@ -143,16 +145,19 @@ module i2s_spdif_fifo #(
 
     // ---- core-domain bootstrap gate and read statistics --------------------
     // Read/write rates are nearly equal, so at POR the FIFO is empty and
-    // spdif_tx holds its line at the first subframe boundary.  Delay the first
-    // pop until the FIFO has had time to fill (~16 samples) so a buffer exists
-    // before transmit.
+    // spdif_tx holds its line at the first subframe boundary. Hold transmit
+    // until the configured startup waterline is reached.
     wire fifo_ready;
     wire [3:0] rd_und_sat;
     wire       tx_underrun;
     wire [FIFO_ADDR_W:0] level_min;
     wire [FIFO_ADDR_W:0] level_max;
 
-    fifo_read_ctrl #(.ADDR_W(FIFO_ADDR_W)) u_read_ctrl (
+    fifo_read_ctrl #(
+        .ADDR_W(FIFO_ADDR_W),
+        .PREFILL_WORDS(FIFO_PREFILL_WORDS),
+        .UNDERFILL_WORDS(FIFO_UNDERFILL_WORDS)
+    ) u_read_ctrl (
         .clk(core_clk),
         .reset_n(core_reset_n),
         .rd_valid(fifo_rd_valid),

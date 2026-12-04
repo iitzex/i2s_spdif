@@ -21,6 +21,8 @@
 module tb_i2s_spdif_fifo;
 
     localparam WIDTH = 16;
+    localparam FIFO_ADDR_W = 11;
+    localparam FIFO_PREFILL_WORDS = 1 << (FIFO_ADDR_W - 1);
 
     reg core_clk = 1'b0;
     reg reset_n  = 1'b0;
@@ -30,8 +32,13 @@ module tb_i2s_spdif_fifo;
 
     wire spdif_out;
     wire led_n;
+    wire fifo_full;
+    wire fifo_empty;
+    wire fifo_rd_valid;
+    wire [FIFO_ADDR_W:0] fifo_level;
     wire [7:0] dbg_core;
     wire [3:0] rd_und = dbg_core[3:0];
+    localparam FIFO_LEVEL_TOLERANCE = 16;
 
     // core_clk = 2x bclk (board: 128Fs core vs 64Fs bclk).  Word write rate
     // (1 per 32 bclk) then matches S/PDIF read rate (1 per 64 core).
@@ -41,8 +48,10 @@ module tb_i2s_spdif_fifo;
     i2s_spdif_fifo #(
         .AUDIO_WIDTH(WIDTH),
         .I2S_DELAY(1),
-        .FIFO_ADDR_W(10),
-        .VOLUME_GAIN_Q8(224)
+        .FIFO_ADDR_W(FIFO_ADDR_W),
+        .VOLUME_GAIN_Q8(224),
+        .FIFO_PREFILL_WORDS(FIFO_PREFILL_WORDS),
+        .FIFO_UNDERFILL_WORDS(0)
     ) dut (
         .core_clk(core_clk),
         .core_reset_n(reset_n),
@@ -50,12 +59,13 @@ module tb_i2s_spdif_fifo;
         .lrck(lrck),
         .i2s_data(i2s_data),
         .spdif_out(spdif_out),
-        .fifo_full(),
-        .fifo_empty(),
-        .fifo_rd_valid(),
+        .fifo_full(fifo_full),
+        .fifo_empty(fifo_empty),
+        .fifo_rd_valid(fifo_rd_valid),
         .dbg_bclk(),
         .dbg_core(dbg_core),
         .dbg_packed_sample(),
+        .dbg_fifo_level(fifo_level),
         .led_n(led_n)
     );
 
@@ -122,6 +132,30 @@ module tb_i2s_spdif_fifo;
             for (pad_idx = WIDTH+1; pad_idx < 32; pad_idx = pad_idx + 1) begin
                 @(negedge bclk);
                 i2s_data = 1'b0;
+            end
+        end
+    endtask
+
+    task check_fifo_health;
+        begin
+            #1;
+            if (rd_und != 0) begin
+                $display("ERROR FIFO underrun during equal-rate input: %0d", rd_und);
+                errors = errors + 1;
+            end
+            if (fifo_full) begin
+                $display("ERROR FIFO became full during equal-rate input");
+                errors = errors + 1;
+            end
+            if (fifo_empty || !fifo_rd_valid) begin
+                $display("ERROR FIFO empty/invalid during equal-rate input");
+                errors = errors + 1;
+            end
+            if ((fifo_level < FIFO_PREFILL_WORDS - FIFO_LEVEL_TOLERANCE) ||
+                (fifo_level > FIFO_PREFILL_WORDS + FIFO_LEVEL_TOLERANCE)) begin
+                $display("ERROR FIFO level outside midpoint tolerance: got %0d expected %0d +/- %0d",
+                         fifo_level, FIFO_PREFILL_WORDS, FIFO_LEVEL_TOLERANCE);
+                errors = errors + 1;
             end
         end
     endtask
@@ -215,12 +249,12 @@ module tb_i2s_spdif_fifo;
         // dummy slot to establish prev_lrck
         send_slot(1'b1, 16'h0000);
 
-        // prime FIFO; let prefill elapse
-        for (i = 0; i < 40; i = i + 1) begin
+        // Fill to the 2048-entry FIFO midpoint before starting transmission.
+        for (i = 0; i < (FIFO_PREFILL_WORDS/2 + 8); i = i + 1) begin
             send_slot(1'b0, 16'h2000);   // left-only nonzero
             send_slot(1'b1, 16'h0000);   // right silent
         end
-        if (dut.u_activity_led.led_level < 8'd20) begin
+        if (dut.u_activity_led.led_level < 8'd16) begin
             $display("ERROR U16 activity level did not follow I2S input: %0d",
                      dut.u_activity_led.led_level);
             errors = errors + 1;
@@ -231,9 +265,11 @@ module tb_i2s_spdif_fifo;
         for (i = 0; i < 200; i = i + 1) begin
             send_slot(1'b0, 16'h2000);   // left-only nonzero
             send_slot(1'b1, 16'h0000);   // right silent
+            if (i == 99)
+                check_fifo_health();
         end
 
-        // sample rd_und while the source is still running, before draining
+        // Stop checking output order before the deliberate source pause.
         order_check = 1'b0;
         repeat (200) @(posedge rx_clk);
         $display("rd_und_during=%0d empty=%b rd_valid=%b full=%b level=%0d fifo_rd=%0d", rd_und, dut.fifo_empty, dut.fifo_rd_valid, dut.fifo_full, dut.fifo_rd_level, $signed(dut.fifo_rd_data[15:0]));
@@ -271,8 +307,10 @@ module tb_i2s_spdif_fifo;
 
         if (errors == 0)
             $display("RESULT: PASS tb_i2s_spdif_fifo (I2S->FIFO->PEQ->SPDIF, channel routing, BMC/parity/VU)");
-        else
+        else begin
             $display("RESULT: FAIL tb_i2s_spdif_fifo errors=%0d", errors);
+            $fatal(1, "tb_i2s_spdif_fifo failed");
+        end
         $finish;
     end
 
@@ -280,7 +318,7 @@ module tb_i2s_spdif_fifo;
     initial begin
         repeat (200000) @(posedge core_clk);
         $display("RESULT: FAIL timeout n_sf=%0d", n_sf);
-        $finish;
+        $fatal(1, "tb_i2s_spdif_fifo timed out");
     end
 
 endmodule

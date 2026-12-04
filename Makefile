@@ -26,6 +26,7 @@ VVP      = vvp
 YOSYS    = yosys
 NEXTPNR  = nextpnr-ecp5
 ECPPACK  = ecppack
+ECPPACK_OPTS ?= --compress --freq 38.8
 LOADER   = openFPGALoader
 
 CHECK_SRC = tb/bmc_check.v                     # test-only decoder, never in board build
@@ -222,7 +223,7 @@ $(CFG): $(JSON) $(LPF)
 build: $(BIT)
 
 $(BIT): $(CFG)
-	$(ECPPACK) --compress $(CFG) $@
+	$(ECPPACK) $(ECPPACK_OPTS) $(CFG) $@
 
 flash: build
 	$(LOADER) $(LOADER_FLAGS) -f --verify $(BIT)

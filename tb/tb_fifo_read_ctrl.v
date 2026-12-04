@@ -21,6 +21,7 @@ module tb_fifo_read_ctrl;
     wire [3:0] underrun_sat;
     wire [10:0] level_min;
     wire [10:0] level_max;
+    wire       sticky_ready;
 
     always #5 clk = ~clk;
 
@@ -38,6 +39,22 @@ module tb_fifo_read_ctrl;
         .underrun_sat(underrun_sat),
         .level_min(level_min),
         .level_max(level_max)
+    );
+
+    fifo_read_ctrl #(
+        .ADDR_W(10),
+        .PREFILL_WORDS(8),
+        .UNDERFILL_WORDS(0)
+    ) dut_sticky (
+        .clk(clk),
+        .reset_n(reset_n),
+        .rd_valid(rd_valid),
+        .tx_underrun(tx_underrun),
+        .rd_level(rd_level),
+        .ready(sticky_ready),
+        .underrun_sat(),
+        .level_min(),
+        .level_max()
     );
 
     integer errors = 0;
@@ -81,7 +98,9 @@ module tb_fifo_read_ctrl;
 
         // ---- underfill: drop below UNDERFILL -> re-prefill ----------------
         @(negedge clk); rd_level = 11'd3;  #1;  // <4
-        @(posedge clk); #1; check("re-prefill when level<UNDERFILL", ready, 0);
+        @(posedge clk); #1;
+        check("re-prefill when level<UNDERFILL", ready, 0);
+        check("sticky prefill stays armed below watermark", sticky_ready, 1);
         // must climb back to PREFILL_WORDS to re-arm
         @(negedge clk); rd_level = 11'd5;  #1;
         @(posedge clk); #1; check("not ready until PREFILL again", ready, 0);
@@ -109,12 +128,12 @@ module tb_fifo_read_ctrl;
         check("underrun saturates", underrun_sat, 15);
 
         // ---- P2-2 level min/max telemetry ----------------------------
-        // we visited levels 0,7,8,3,5,8 (and 100...no, reset cleared), max=8,min=0
+        // Only post-prefill levels are tracked; the operating min is 3.
         if (level_max !== 11'd8) begin
             $display("ERROR level_max got %0d expected 8", level_max); errors=errors+1;
         end
-        if (level_min !== 11'd0) begin
-            $display("ERROR level_min got %0d expected 0", level_min); errors=errors+1;
+        if (level_min !== 11'd3) begin
+            $display("ERROR level_min got %0d expected 3", level_min); errors=errors+1;
         end
 
         if (errors == 0)

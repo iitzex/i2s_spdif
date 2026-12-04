@@ -34,6 +34,9 @@ module top_i2s_spdif #(
     output wire led_n  // Colorlight i5 user LED on U16, active low
 );
 
+    localparam FIFO_ADDR_W = 11;
+    localparam FIFO_MIDPOINT = (1 << (FIFO_ADDR_W - 1));
+
     // ---- direct pass-through ----------------------------------------------
     assign n18 = MCLK;   // MCLK  pass-through
     assign g20 = LRCK;   // fsclk pass-through
@@ -83,15 +86,17 @@ module top_i2s_spdif #(
     wire [7:0]  dbg_core;
     wire [15:0] dbg_packed_sample;
     wire [3:0]  dbg_peq_clip;
-    wire [10:0] dbg_fifo_level;
-    wire [10:0] dbg_fifo_min;
-    wire [10:0] dbg_fifo_max;
+    wire [FIFO_ADDR_W:0] dbg_fifo_level;
+    wire [FIFO_ADDR_W:0] dbg_fifo_min;
+    wire [FIFO_ADDR_W:0] dbg_fifo_max;
 
     i2s_spdif_fifo #(
         .AUDIO_WIDTH(16),   // external I2S source is 16-bit
         .I2S_DELAY(1),      // standard I2S: MSB one BCLK after LRCK edge
-        .FIFO_ADDR_W(10),   // 1024-sample async FIFO
-        .VOLUME_GAIN_Q8(224) // 224/256=0.875 (3-bit, ~87.5%)
+        .FIFO_ADDR_W(FIFO_ADDR_W),   // 2048-sample async FIFO
+        .VOLUME_GAIN_Q8(224), // 224/256=0.875 (3-bit, ~87.5%)
+        .FIFO_PREFILL_WORDS(FIFO_MIDPOINT),
+        .FIFO_UNDERFILL_WORDS(0)
     ) u_spdif_fifo (
         .core_clk(core_clk),
         .core_reset_n(reset_n),

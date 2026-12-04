@@ -48,7 +48,7 @@ module tb_spdif_debug;
         .dbg_packed_sample(packed_to_dut),
         .dbg_bclk(dbg_bclk), .dbg_core(dbg_core),
         .dbg_peq_clip(4'd0),
-        .dbg_fifo_level(11'd0), .dbg_fifo_min(11'd0), .dbg_fifo_max(11'd0),
+        .dbg_fifo_level(12'd0), .dbg_fifo_min(12'd0), .dbg_fifo_max(12'd0),
         .probes(probes)
     );
 

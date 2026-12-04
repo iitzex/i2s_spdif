@@ -30,9 +30,9 @@ module spdif_debug (
     input  wire [31:0] dbg_bclk,      // bclk-domain diagnostics
     input  wire [7:0]  dbg_core,      // core_clk-domain diagnostics
     input  wire [3:0]  dbg_peq_clip,  // core_clk-domain PEQ saturation
-    input  wire [10:0] dbg_fifo_level,// core_clk-domain FIFO occupancy
-    input  wire [10:0] dbg_fifo_min,  // core_clk-domain FIFO level min
-    input  wire [10:0] dbg_fifo_max,  // core_clk-domain FIFO level max
+    input  wire [11:0] dbg_fifo_level,// core_clk-domain FIFO occupancy
+    input  wire [11:0] dbg_fifo_min,  // core_clk-domain FIFO level min
+    input  wire [11:0] dbg_fifo_max,  // core_clk-domain FIFO level max
     output wire [10*32-1:0] probes
 );
 
@@ -43,9 +43,9 @@ wire [31:0] dbg_bclk_sync;  // only [11:0] packed (clip/drop/jump); tag/peak not
 wire [7:0]  dbg_core_sync;
 wire [3:0]  dbg_peq_clip_sync;
 wire [15:0] tx_exp_sync;
-wire [10:0] dbg_fifo_level_sync;
-wire [10:0] dbg_fifo_min_sync;
-wire [10:0] dbg_fifo_max_sync;
+wire [11:0] dbg_fifo_level_sync;
+wire [11:0] dbg_fifo_min_sync;
+wire [11:0] dbg_fifo_max_sync;
 
 // P2-1 atomic snapshot-CDC instead of independent per-bit sync_2ff.
 // dbg_bclk source = external BCLK; dbg_core/peq_clip/packed source = core_clk.
@@ -66,15 +66,15 @@ cdc_snapshot #(.WIDTH(16)) u_sync_packed (
     .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(tx_exp_sync)
 );
 // P2-1 snapshot-CDC for multi-bit FIFO level telemetry (core_clk -> mclk).
-cdc_snapshot #(.WIDTH(11)) u_sync_fifo_level (
+cdc_snapshot #(.WIDTH(12)) u_sync_fifo_level (
     .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_fifo_level),
     .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_fifo_level_sync)
 );
-cdc_snapshot #(.WIDTH(11)) u_sync_fifo_min (
+cdc_snapshot #(.WIDTH(12)) u_sync_fifo_min (
     .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_fifo_min),
     .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_fifo_min_sync)
 );
-cdc_snapshot #(.WIDTH(11)) u_sync_fifo_max (
+cdc_snapshot #(.WIDTH(12)) u_sync_fifo_max (
     .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_fifo_max),
     .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_fifo_max_sync)
 );
@@ -152,8 +152,8 @@ wire [31:0] probe_ch5 = {16'hC5, 4'h0, dbg_peq_clip_sync, 1'b0, d20_pre, 4'h0}; 
 wire [31:0] probe_ch6 = 32'h5A5A5A5A;
 wire [31:0] probe_ch7 = 32'hA5A5A5A5;
 // P2-2 FIFO level telemetry (P2-1 snapshot-CDC)
-wire [31:0] probe_ch8 = {8'hF1, 1'b0, dbg_fifo_min_sync[10:0], 1'b0, dbg_fifo_max_sync[10:0]}; // min/max
-wire [31:0] probe_ch9 = {8'hF2, 5'h0, dbg_fifo_level_sync[10:0], 8'h00};                       // level
+wire [31:0] probe_ch8 = {8'hF1, dbg_fifo_min_sync, dbg_fifo_max_sync}; // min/max
+wire [31:0] probe_ch9 = {8'hF2, 4'h0, dbg_fifo_level_sync, 8'h00};    // level
 
 assign probes = {
     probe_ch9, probe_ch8, probe_ch7, probe_ch6, probe_ch5, probe_ch4,
