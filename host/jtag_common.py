@@ -271,8 +271,11 @@ def recover(e):
             pass
         time.sleep(0.2)
         e = Ecp5Jtag(khz=DEFAULT_JTAG_KHZ)
-    # TAP reset clears the FPGA-side channel register
+    # TAP reset clears the FPGA-side channel register and turns auto-rotate
+    # scan off (jrstn resets the scan controller)
     e._fast_sel = 0
+    e._burst_ir = False
+    e._burst_autoscan = False
     return e
 
 
@@ -360,3 +363,63 @@ def read_channel(e, channel, decoder):
     """Select `channel`, read, and decode; returns (decoded|None, jtag)."""
     value, e = read32(e, channel)
     return (decoder(value) if value is not None else None), e
+
+
+# ---- auto-rotate burst scan (needs jtag_debug.v with auto-rotate) -----------
+# ER2 write 0x7F enables the fabric scan: the channel register restarts at 0
+# and advances by one at every ER1 read's Update-DR. Each word still carries
+# its unique tag, so callers identify channels without positional alignment.
+
+AUTOSCAN_CHANNEL = 127   # ER2 index that enables the scan (0x7F)
+
+
+def enable_autoscan(e):
+    """Enable fabric auto-rotate scan; returns (ok, jtag).
+
+    Deliberately does NOT use select(): the RTL restarts the channel
+    register at 0 on the enable write, so the readback verify must expect
+    0, not 127. Recover clears the mode (TAP reset -> jrstn -> scan off).
+    """
+    ok, e = False, e
+    for _ in range(3):
+        try:
+            if _USE_FAST:
+                rb = _pkt_select_verify(e.jtag, AUTOSCAN_CHANNEL)
+            else:
+                e.write_er2(AUTOSCAN_CHANNEL)
+                rb = e.read_er2() & 0x7F
+            if (rb & 0x7F) == 0:
+                e._burst_autoscan = True
+                e._burst_ir = False      # IR currently left at ER2
+                return True, e
+        except Exception:
+            pass
+        e = recover(e)
+    return False, e
+
+
+def read32_burst(e, n):
+    """Take n ER1 reads under auto-rotate scan; returns (values, jtag).
+
+    Values arrive in scan order (ch0, ch1, ... wrapping); each word carries
+    its unique tag, so callers bucket by tag instead of position. Transport
+    failures raise (the caller reconnects); enable_autoscan is re-issued
+    automatically after any recover (TAP reset turns the scan off).
+    """
+    if not getattr(e, "_burst_autoscan", False):
+        ok, e = enable_autoscan(e)
+        if not ok:
+            raise RuntimeError("enable_autoscan failed")
+    values = []
+    try:
+        if not getattr(e, "_burst_ir", False):
+            # IR load + the first scan read (ch0) in one packet
+            values.append(_access(e, IR_ER1, 32, 0))
+            e._burst_ir = True
+        while len(values) < n:
+            k = min(n - len(values), MAX_SAMPLES_PER_PKT)
+            values += _pkt_er1_reads(e.jtag, k)
+    except Exception:
+        e._burst_ir = False
+        raise
+    return values, e

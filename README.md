@@ -347,8 +347,16 @@ PEQ 內部飽和，故需要 ch5）。
 **讀速實測（2026-12-07）**：單 channel 連讀 ~80 reads/s、12-ch 全掃
 ~73 reads/s（ER2 select 約 8% 需 retry，jtag_common 已兜住）。瓶頸是
 **USB round-trip（~12.5 ms/次）而非 JTAG 時脈**：6 MHz 與 12 MHz 的
-reads/s 完全相同，故維持 6 MHz。要再快需做硬體自動輪掃（host 免
-ER2 select，靠 tag 自識別）或 dirtyjtag 協議批次讀。
+reads/s 完全相同，故維持 6 MHz。**硬體自動輪掃已實作**（2026-12-07）：
+ER2 寫 0x7F 進入 auto-rotate 模式（channel 從 0 重啟、每次 ER1 讀取的
+Update-DR 後 +1、wrap 回 0；任何其他 ER2 寫入回到手動模式、TAP reset
+自動關閉）。host 端免 ER2 select、純 ER1 每 packet 3 讀（`read32_burst`），
+每個字仍帶唯一 tag 自識別。實測（同板同 session A/B，
+`host/jtagg_bench.py --mode ab --seconds 60`）：333 → 993 sweeps/s
+（2.98×，12 round trips/sweep → 4），正確性閘門（ch11 clip_cnt 單調、
+ch8 min≤max、tag/簽名 miss 率）與 legacy 完全相同。RTL 行為由
+`tb_jtag_debug`（行為級 TAP + JTAGG pin model，`make sim_jtag`）覆蓋：
+手動選台、enable/wrap、TAP reset 回手動、`er2_in[7]` self-clear。
 
 `spdif_mismatch` 是「pad 解出的 audio ≠ `spdif_tx` 實際打包的 audio」的
 8-bit saturating 計數；`spdif_unlock` 是 decoder lock 後再掉 lock 的次數。

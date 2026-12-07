@@ -70,7 +70,7 @@ $(BUILD)/$(I2S_RX_BIN): $(I2S_RX_TB) rtl/i2s_rx.v | $(BUILD)
 # ---- Board-path simulation -------------------------------------------------
 # sim_path (fifo_read_ctrl/input_mon unit TBs) and sim_debug are IN the suite:
 # both caught real regressions that the rest of the suite missed.
-sim: sim_i2s_rx sim_board sim_passthrough sim_path sim_debug sim_cdc sim_crosscheck sim_activity
+sim: sim_i2s_rx sim_board sim_passthrough sim_path sim_debug sim_cdc sim_crosscheck sim_activity sim_jtag
 	@echo "ALL SIMS PASS (board path, I2S capture, passthrough contract, read ctrl, debug packing, CDC, encoder crosscheck)"
 
 # ---- End-to-end audio passthrough contract ---------------------------------
@@ -167,6 +167,16 @@ sim_activity: $(BUILD)/$(ACTIVITY_BIN)
 	$(VVP) $(BUILD)/$(ACTIVITY_BIN)
 
 $(BUILD)/$(ACTIVITY_BIN): $(ACTIVITY_TB) rtl/i2s_activity_led.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
+
+# ---- JTAGG debug port (incl. auto-rotate scan) -----------------------------
+JTAG_TB  = tb/tb_jtag_debug.v
+JTAG_BIN = tb_jtag_debug
+
+sim_jtag: $(BUILD)/$(JTAG_BIN)
+	$(VVP) $(BUILD)/$(JTAG_BIN)
+
+$(BUILD)/$(JTAG_BIN): $(JTAG_TB) rtl/jtag_debug.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
 $(BUILD)/$(INPUT_MON_BIN): tb/tb_i2s_input_mon.v rtl/i2s_input_mon.v | $(BUILD)
