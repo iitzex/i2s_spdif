@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
 """Unified long-run JTAGG watcher for the i2s_spdif diagnostic build.
 
-All monitoring modes share the same ER2 readback/retry logic (jtag_common):
-
-    ch0 = {A5, spdif_mismatch[7:0], spdif_unlock[7:0],
-           spdif_bad_cnt[3:0], b1_bad_cnt[3:0]}
-    ch1 = {5A, 4'b0, in_clip, out_clip, wr_drop, rd_und, in_jump}
-    ch2 = {C2, spdif_min[3:0], spdif_max[3:0], spdif_anomaly[15:0]}
-    ch3 = {C3, b1_min[3:0], b1_max[3:0], b1_anomaly[15:0]}
-    ch4 = {C4, spdif_last_bad[7:0], b1_last_bad[7:0],
-           spdif_bad_cnt[3:0], b1_bad_cnt[3:0]}
+All modes share the transport layer (jtag_common: single-packet fast
+access, ER2 verify/retry) and the channel map (jtag_channels: signatures
+and decoders matching rtl/spdif_debug.v).
 
 Modes:
     payload  : ch0/ch1/ch4 max counters, CLEAN/ANOMALY summary
@@ -25,6 +19,8 @@ import argparse
 import sys
 import time
 
+from jtag_channels import (decode_ch0, decode_ch1, decode_ch2, decode_ch3,
+                           decode_ch4)
 from jtag_common import (  # noqa: F401  (re-exported for older callers)
     DEFAULT_JTAG_KHZ,
     Ecp5Jtag,
@@ -47,63 +43,6 @@ MODE_DEFAULTS = {
 }
 
 
-def decode_ch0(v):
-    if ((v >> 24) & 0xFF) != 0xA5:
-        return None
-    return {
-        "raw": v,
-        "mismatch": (v >> 16) & 0xFF,
-        "unlock": (v >> 8) & 0xFF,
-        "spdif_bad": (v >> 4) & 0xF,
-        "b1_bad": v & 0xF,
-    }
-
-
-def decode_ch1(v):
-    if ((v >> 24) & 0xFF) != 0x5A:
-        return None
-    return {
-        "raw": v,
-        "in_clip": (v >> 16) & 0xF,
-        "out_clip": (v >> 12) & 0xF,
-        "wr_drop": (v >> 8) & 0xF,
-        "rd_und": (v >> 4) & 0xF,
-        "in_jump": v & 0xF,
-    }
-
-
-def decode_ch4(v):
-    if ((v >> 24) & 0xFF) != 0xC4:
-        return None
-    return {
-        "raw": v,
-        "spdif_last": (v >> 16) & 0xFF,
-        "b1_last": (v >> 8) & 0xFF,
-        "spdif_bad": (v >> 4) & 0xF,
-        "b1_bad": v & 0xF,
-    }
-
-
-def decode_interval(v, sig):
-    """ch2 (spdif_out) / ch3 (BCLK): {tag, min[3:0], max[3:0], anomaly[15:0]}."""
-    if ((v >> 24) & 0xFF) != sig:
-        return None
-    return {
-        "raw": v,
-        "min": (v >> 20) & 0xF,
-        "max": (v >> 16) & 0xF,
-        "cnt": v & 0xFFFF,
-    }
-
-
-def decode_ch2(v):
-    return decode_interval(v, 0xC2)
-
-
-def decode_ch3(v):
-    return decode_interval(v, 0xC3)
-
-
 def run_payload(args):
     e = open_jtag()
     started = time.time()
@@ -121,8 +60,8 @@ def run_payload(args):
     with open(args.log, "w") as f:
         f.write(header + "\n")
         while time.time() - started < args.seconds:
-            ok, e = select(e, 0)
-            d0 = decode_ch0(e.read_er1(bits=32)) if ok else None
+            v0, e = read32(e, 0)
+            d0 = decode_ch0(v0) if v0 is not None else None
             if d0 is None:
                 line = "%6.1f ch0 READ/SELECT FAILED" % (time.time() - started)
                 print(line, flush=True)
@@ -160,7 +99,6 @@ def run_payload(args):
             f.flush()
             reads += 1
             time.sleep(args.interval)
-            _, e = select(e, 0)  # leave ch0 selected for the next ER1 read
 
     clean = (max_d["mismatch"] == 0 and max_d["unlock"] == 0 and
              max_d["spdif_bad"] == 0 and max_d["b1_bad"] <= 1 and
@@ -183,12 +121,15 @@ def run_payload(args):
 
 
 def run_anomaly(args):
-    # ch0 is the ER1 default after TAP reset; do not touch the flaky ER2 mux.
+    # ch0 is read through read32: the ER2 select is readback-verified (and
+    # drift-checked by the fast path), unlike the unverified ER2 the old
+    # comment warned about.
     e = open_jtag()
-    v = e.read_er1(bits=32)
-    first = decode_ch0(v)
+    v, e = read32(e, 0)
+    first = decode_ch0(v) if v is not None else None
     if first is None:
-        raise SystemExit("ch0 signature error: %08X" % v)
+        raise SystemExit("ch0 signature error: %s"
+                         % ("--------" if v is None else "%08X" % v))
     first.pop("raw", None)
     base = dict(first)
     print("baseline", base, flush=True)
@@ -202,12 +143,13 @@ def run_anomaly(args):
         n = 0
 
         while time.time() - t0 < args.seconds:
-            v = e.read_er1(bits=32)
-            d = decode_ch0(v)
+            v, e = read32(e, 0)
+            d = decode_ch0(v) if v is not None else None
             n += 1
             if d is None:
                 bad_sig += 1
-                line = "%s BAD_SIG raw=%08X" % (now(), v)
+                line = "%s BAD_SIG raw=%s" % (
+                    now(), "--------" if v is None else "%08X" % v)
             else:
                 d.pop("raw", None)
                 changed = any(d[k] != base[k] for k in d)
