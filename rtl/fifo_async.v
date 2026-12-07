@@ -1,3 +1,4 @@
+`default_nettype none
 // Async FIFO for independent-clock audio buffering.
 // Board configuration: WIDTH=17, ADDR_W=11 (2048 audio words).
 // Single synchronous read port so ECP5 DP16KD can be inferred.
@@ -17,7 +18,7 @@ module fifo_async #(
     output reg  [WIDTH-1:0]  rd_data,
     output wire              rd_valid,
     output wire              empty,
-    output wire [ADDR_W:0]   rd_level   // occupancy in read domain (words)
+    output reg  [ADDR_W:0]   rd_level   // occupancy in read domain (words)
 );
 
     localparam DEPTH = (1 << ADDR_W);
@@ -52,7 +53,12 @@ module fifo_async #(
         for (gi = ADDR_W-1; gi >= 0; gi = gi - 1)
             wr_ptr_bin_sync[gi] = wr_ptr_bin_sync[gi+1] ^ wr_ptr_gray_sync[gi];
     end
-    assign rd_level = wr_ptr_bin_sync - rd_ptr_bin;
+// rd_level registered in read domain to avoid combinational glitches from
+// wr_ptr_bin_sync synchronized from write domain.
+always @(posedge rclk) begin
+    rd_level <= wr_ptr_bin_sync - rd_ptr_bin;
+end
+
 
     always @(posedge wclk) begin
         if (!wrst_n) begin

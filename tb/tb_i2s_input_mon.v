@@ -1,7 +1,8 @@
 // Unit testbench for i2s_input_mon.
 //
-// Covers the four extracted BCLK-domain statistics: positive peak, full-scale
-// clip count, FIFO-full drop count (saturating) and implausible-jump count.
+// Covers the BCLK-domain statistics: positive peak, full-scale clip count,
+// FIFO-full drop count (saturating), implausible-jump count, and the
+// inter-write gap detector (count + longest gap).
 //
 // Build/run manually:
 //   iverilog -g2012 -o out/tb_i2s_input_mon tb/tb_i2s_input_mon.v \
@@ -22,6 +23,8 @@ module tb_i2s_input_mon;
     wire [3:0]        clip_sat;
     wire [3:0]        drop_sat;
     wire [3:0]        jump_sat;
+    wire [7:0]        gap_sat;
+    wire [15:0]       gap_max;
 
     always #5 bclk = ~bclk;
 
@@ -34,7 +37,9 @@ module tb_i2s_input_mon;
         .peak_pos(peak_pos),
         .clip_sat(clip_sat),
         .drop_sat(drop_sat),
-        .jump_sat(jump_sat)
+        .jump_sat(jump_sat),
+        .gap_sat(gap_sat),
+        .gap_max(gap_max)
     );
 
     integer errors = 0;
@@ -80,6 +85,8 @@ module tb_i2s_input_mon;
         check("idle clip", clip_sat, 0);
         check("idle drop", drop_sat, 0);
         check("idle jump", jump_sat, 0);
+        check("idle gap_sat", gap_sat, 0);
+        check("idle gap_max", gap_max, 0);
 
         // Positive peak tracks the maximum, negative samples do not lower it.
         push(16'sd1000);   check("peak +1000", peak_pos, 1000);
@@ -110,8 +117,27 @@ module tb_i2s_input_mon;
         check("clip unchanged", clip_sat, 3);
         check("jump unchanged", jump_sat, 2);
 
+        // ---- inter-write gap telemetry ------------------------------------
+        // The pushes above are two bclk cycles apart, well under GAP_MIN, so
+        // no stall may be counted yet.  The 3-cycle idle before the drop loop
+        // widens one gap to 5 cycles; that is still far under the threshold.
+        check("gap_sat quiet", gap_sat, 0);
+        check("gap_max short", gap_max, 5);
+
+        // A 200-cycle idle must be counted once and recorded as the longest
+        // gap (the pulse-to-pulse spacing here is 201 cycles).
+        repeat (200) @(posedge bclk);
+        push(16'sd0);
+        check("gap_sat counts stall", gap_sat, 1);
+        if ((gap_max < 200) || (gap_max > 203)) begin
+            $display("ERROR gap_max long: got %0d expected 201", gap_max);
+            errors = errors + 1;
+        end else begin
+            $display("ok    gap_max long = %0d", gap_max);
+        end
+
         if (errors == 0)
-            $display("RESULT: PASS i2s_input_mon (peak/clip/drop/jump)");
+            $display("RESULT: PASS i2s_input_mon (peak/clip/drop/jump/gap)");
         else
             $display("RESULT: FAIL i2s_input_mon errors=%0d", errors);
         $finish;

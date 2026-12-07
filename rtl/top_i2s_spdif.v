@@ -3,16 +3,17 @@
 // ----------------------------------------------------------------------------
 // All four I2S signals come from external pins and are driven straight out:
 //
-//   mclk  : input mclk  -> output n18  (22.4 MHz = 512*Fs)
-//   bclk  : input b1  -> output k20  (2.9 MHz = 64*Fs)
-//   fsclk : input d2  -> output g20  (44.1 kHz = Fs)
-//   data  : input a3  -> output l20
+//   mclk  : input MCLK  -> output MCLK_P  (22.4 MHz = 512*Fs)
+//   bclk  : input BCLK  -> output BCLK_P  (2.9 MHz = 64*Fs)
+//   fsclk : input LRCK  -> output LRCK_P  (44.1 kHz = Fs)
+//   data  : input DATA  -> output DIN_P
 //
 // The same external I2S signals also feed the audio path:
 //   b1 = bclk (64*Fs), d2 = lrck, a3 = i2s_data
 //   Standard I2S: the MSB appears one BCLK after the LRCK edge (I2S_DELAY=1).
 //   mclk (mclk) is 512*Fs (22.4 MHz), divided by 4 for core_clk = 128*Fs.
-//   spdif_out -> d20 (BMC encoded S/PDIF), retimed in the PIO output register.
+//   spdif_out -> SPDIF_OUT pad D20 (BMC encoded S/PDIF), retimed in the PIO
+//   output register.
 //
 // Observation logic is isolated in spdif_debug.v. debug logic isolated.
 // ----------------------------------------------------------------------------
@@ -24,13 +25,13 @@ module top_i2s_spdif #(
     input  wire MCLK,  // external MCLK  (22.4 MHz)
     input  wire BCLK,  // external bclk  (2.9 MHz)
     input  wire LRCK,  // external fsclk / LRCK (44.1 kHz)
-    input  wire DOUT,  // external data
+    input  wire DATA,  // external data
 
-    output wire g20,   // fsclk
-    output wire k20,   // bclk
-    output wire l20,   // data
-    output wire n18,   // mclk
-    output wire d20,   // spdif_out
+    output wire LRCK_P,   // fsclk passthrough
+    output wire BCLK_P,   // bclk passthrough
+    output wire DIN_P,    // data passthrough
+    output wire MCLK_P,   // mclk passthrough
+    output wire SPDIF_OUT,   // spdif_out (pad D20)
     output wire led_n  // Colorlight i5 user LED on U16, active low
 );
 
@@ -38,10 +39,10 @@ module top_i2s_spdif #(
     localparam FIFO_MIDPOINT = (1 << (FIFO_ADDR_W - 1));
 
     // ---- direct pass-through ----------------------------------------------
-    assign n18 = MCLK;   // MCLK  pass-through
-    assign g20 = LRCK;   // fsclk pass-through
-    assign k20 = BCLK;   // bclk  pass-through
-    assign l20 = DOUT;   // data  pass-through
+    assign MCLK_P = MCLK;   // MCLK  pass-through
+    assign LRCK_P = LRCK;   // fsclk pass-through
+    assign BCLK_P = BCLK;   // bclk  pass-through
+    assign DIN_P  = DATA;   // data  pass-through
 
     // ---- core clock: MCLK / CORE_CLK_DIV -> 128*Fs ------------------------
     /* verilator lint_off PROCASSINIT */
@@ -83,9 +84,11 @@ module top_i2s_spdif #(
     wire        unused_fifo_rd_valid;
     wire spdif_out;
     wire [31:0] dbg_bclk;
+    wire [31:0] dbg_gap;
     wire [7:0]  dbg_core;
     wire [15:0] dbg_packed_sample;
     wire [3:0]  dbg_peq_clip;
+    wire [23:0] dbg_peq_clip_cnt;
     wire [FIFO_ADDR_W:0] dbg_fifo_level;
     wire [FIFO_ADDR_W:0] dbg_fifo_min;
     wire [FIFO_ADDR_W:0] dbg_fifo_max;
@@ -102,7 +105,12 @@ module top_i2s_spdif #(
         .core_reset_n(reset_n),
         .bclk(BCLK),
         .lrck(LRCK),
-        .i2s_data(DOUT),
+        .i2s_data(DATA),
+        // debug bypass inputs must be tied explicitly: an unconnected input
+        // is z, and the z would poison fifo_read_ctrl.ready (no port-default
+        // semantics in Verilog).
+        .fifo_bypass(1'b0),
+        .peq_bypass(1'b0),
         .spdif_out(spdif_out),
         // not observed at top level; unused_* names are verilator-exempt
         .fifo_full(unused_fifo_full),
@@ -112,47 +120,52 @@ module top_i2s_spdif #(
         .dbg_core(dbg_core),
         .dbg_packed_sample(dbg_packed_sample),
         .dbg_peq_clip(dbg_peq_clip),
+        .dbg_peq_clip_cnt(dbg_peq_clip_cnt),
+        .dbg_gap(dbg_gap),
         .dbg_fifo_level(dbg_fifo_level),
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
         .led_n(led_n)
     );
 
-    // Retimes d20 in the PIO output register. This adds exactly one core_clk
+    // Retimes SPDIF_OUT in the PIO output register. This adds exactly one core_clk
     // of latency to the already registered BMC stream; it does not change the
     // encoded sequence. syn_useioff is only a hint: the build log must confirm
     // that nextpnr really packed it into IOLOGIC.
     (* syn_useioff = 1 *)
     /* verilator lint_off PROCASSINIT */
-    reg d20_ioff = 1'b0;        // keeps d20 low through POR; no rst branch
+    reg spdif_out_ioff = 1'b0;        // keeps SPDIF_OUT low through POR; no rst branch
     /* verilator lint_on PROCASSINIT */
     always @(posedge core_clk)
-        d20_ioff <= spdif_out;
+        spdif_out_ioff <= spdif_out;
 
-    assign d20 = d20_ioff;
+    assign SPDIF_OUT = spdif_out_ioff;
 
     // ---- observation + JTAG debug -----------------------------------------
     // spdif_debug observes the net BEFORE the IOFF: an IOFF Q may not also
-    // feed fabric logic, or nextpnr fails to pack d20_ioff into IOLOGIC.
-    wire [10*32-1:0] dbg_probes;
+    // feed fabric logic, or nextpnr fails to pack spdif_out_ioff into IOLOGIC.
+    wire [12*32-1:0] dbg_probes;   // spdif_debug produces 12 channels; all
+                                   // reachable via JTAGG ER2 (7-bit index)
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
         .reset_e2_n(reset_e2_n),
-        .sig_d20(spdif_out),
+        .sig_spdif(spdif_out),
         .sig_b1(BCLK),
         .core_clk(core_clk),
         .dbg_packed_sample(dbg_packed_sample),
         .dbg_bclk(dbg_bclk),
+        .dbg_gap(dbg_gap),
         .dbg_core(dbg_core),
         .dbg_peq_clip(dbg_peq_clip),
+        .dbg_peq_clip_cnt(dbg_peq_clip_cnt),
         .dbg_fifo_level(dbg_fifo_level),
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
         .probes(dbg_probes)
     );
 
-    jtag_debug #(.CHANNELS(10)) u_jtag_debug (
+    jtag_debug #(.CHANNELS(12)) u_jtag_debug (
         .probes(dbg_probes)
     );
 

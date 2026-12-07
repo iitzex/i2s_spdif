@@ -18,10 +18,11 @@ self-checking testbench、verilator lint，以及 Colorlight i5
 - [檔案](#檔案)
 - [板級音訊路徑介面與時序假設](#板級音訊路徑介面與時序假設)
 - [板級設計](#板級設計)
+- [I/O Pin Naming Convention](#io-pin-naming-convention)
 - [建置與燒錄](#建置與燒錄)
 - [JTAG debug](#jtag-debug)
 - [Replay TB + VCD](#replay-tb--vcdi2s-debug-建議入口)
-- [驗證證據](#驗證證據實際執行)
+- [驗證紀錄](#驗證紀錄2026-12-07)
 - [已知限制](#已知限制)
 - [附註](#附註)
 
@@ -29,10 +30,10 @@ self-checking testbench、verilator lint，以及 Colorlight i5
 
 ```
 外部音源（Colorlight i5 引腳）
-  MCLK 22.4 MHz ──┬─ passthrough → n18
-  BCLK 2.9 MHz ──┼─ passthrough → k20
-  LRCK 44.1 kHz ─┼─ passthrough → g20
-  DOUT              ─┴─ passthrough → l20
+  MCLK 22.4 MHz ──┬─ passthrough → MCLK_P (D1)
+  BCLK 2.9 MHz ──┼─ passthrough → BCLK_P (C1)
+  LRCK 44.1 kHz ─┼─ passthrough → LRCK_P (C2)
+  DATA              ─┴─ passthrough → DIN_P (E3)
        │（同一組外部 I2S 也餵音訊路徑）
        ▼
 i2s_rx（bclk 域，輸出 {wr_channel, sample}）
@@ -44,7 +45,7 @@ i2s_rx（bclk 域，輸出 {wr_channel, sample}）
   → peq_stereo（core_clk 域：以真實 channel bit 選 L/R 各一組 Q8.15 TDF2
     biquad，各以 44.1 kHz 更新；sample_pop 是 88.2 kHz 的交錯 strobe）
   → spdif_tx（core_clk 域：BMC 編碼 + 音量；preamble/C-bit 跟隨樣本自己的
-    channel bit，CHANNEL_FROM_SAMPLE=1）→ d20_ioff（IOLOGIC）→ d20
+    channel bit，CHANNEL_FROM_SAMPLE=1）→ spdif_out_ioff（IOLOGIC）→ SPDIF_OUT
 
 觀測（與音訊路徑隔離）：
 spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
@@ -57,7 +58,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | --- | --- | --- | --- |
 | `MCLK` | 外部 MCLK | 22.4 MHz | passthrough、全部觀測邏輯 |
 | `bclk` | 外部 BCLK | 2.9 MHz（64·Fs） | `i2s_rx` 採樣、FIFO 寫入端 |
-| `core_clk` | MCLK ÷ `CORE_CLK_DIV`（=4） | 5.6 MHz（128·Fs） | FIFO 讀取端、`spdif_tx`、d20 輸出 retime |
+| `core_clk` | MCLK ÷ `CORE_CLK_DIV`（=4） | 5.6 MHz（128·Fs） | FIFO 讀取端、`spdif_tx`、SPDIF_OUT 輸出 retime |
 
 關鍵設計約定：
 
@@ -86,8 +87,8 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
   50% / 100% 振幅分別對應 8% / 27% / 近全亮。有效樣本最低亮度為 4/256；
   沒新樣本則每約 2.9 ms 降一階，約 0.74 s 平滑熄滅。
   樣本跨到 `core_clk` 後才更新 PWM，不改動 FIFO 或音訊資料路徑。
-- `d20` 在 PIO 端 IOLOGIC retime（`syn_useioff` 只是 hint，以 build log
-  的 `IOLOGIC component d20_ioff...` 為準）。**IOFF 的 Q 不可回饋
+- `SPDIF_OUT` 在 PIO 端 IOLOGIC retime（`syn_useioff` 只是 hint，以 build log
+  的 `IOLOGIC component spdif_out_ioff...` 為準）。**IOFF 的 Q 不可回饋
   fabric**，否則 nextpnr packing 失敗，故觀測訊號取自 IOFF 之前的 net。
 - `core_clk` 由 fabric 除頻產生，刻意不用 PLL：PLL 會改變相位，
   可能讓 I2S 取樣錯位。
@@ -125,11 +126,11 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 
 | 檔案 | 用途 |
 | --- | --- |
-| `spdif_debug.v` | 所有 observation 集中於此：d20 解碼比對、interval monitor、channel packing（**10 channels**）；跨域欄位經 `cdc_snapshot`（source 端 snapshot + toggle） |
+| `spdif_debug.v` | 所有 observation 集中於此：spdif_out 解碼比對、interval monitor、channel packing（**10 channels**）；跨域欄位經 `cdc_snapshot`（source 端 snapshot + toggle） |
 | `cdc_snapshot.v` | 原子 multi-bit CDC：source 端 `if(din!=snap) snap<=din; toggle<=~toggle`，dst 端 2FF toggle 後取 snapshot；取代逐 bit 2FF |
-| `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（d20，debug/reference 用）；`d20_pre`（Z/X/Y）已解出但未上 JTAG，保留供 probing |
-| `jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port，`CHANNELS=10` |
-| `jitter_mon.v` | d20 / b1 edge-interval 統計 |
+| `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（spdif_out，debug/reference 用）；`spdif_pre`（Z/X/Y）已解出但未上 JTAG，保留供 probing |
+| `jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port，`CHANNELS=12` |
+| `jitter_mon.v` | spdif_out / b1 edge-interval 統計 |
 
 （舊 `sync_2ff.v` 已刪除：最後四個實例被 `cdc_snapshot` 取代。）
 
@@ -141,6 +142,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | `i2s_to_spdif_golden.v` | test-only 舊版 I2S/SPDIF reference，供 `spdif_tx` encoder 交叉比對（不進板級 bitstream） |
 | `tb_spdif_crosscheck.v` | 舊版 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
 | `tb_i2s_spdif_fifo.v` | **板級路徑整合 TB**（`make sim_board`）：獨立 BCLK 域灌 16-bit I2S，經 FIFO/PEQ/SPDIF；驗 L/R 路由、聲道順序、BMC 邊界、preamble、parity、V/U 與 underrun 接線 |
+| `tb_audio_passthrough.v` | **端到端音訊合約 TB**（`make sim_passthrough`）：X/Z 哨兵（critical 控制線不得為 unknown）、FIFO 讀指標必須前進、X/Y preamble 成對、decoded payload 不得為零、level 不得釘全滿。針對「合法但靜音 S/PDIF」bug class（2026-12-07） |
 | `tb_cdc_snapshot.v` | `cdc_snapshot` 單元 TB（`make sim_cdc`）：多 bit 來回不撕裂 |
 | `tb_p3_24bit_capture.v` | P3-2(A) 24-bit capture（`make sim_p3_2a`）：24-bit I2S → top-16 → PEQ → 輸出仍 16-bit + gain 224 |
 | `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
@@ -224,11 +226,11 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 
 | 訊號 | 頂層 port | 輸入 pin | 直接輸出 | 實際頻率 |
 | --- | --- | --- | --- | --- |
-| MCLK | `MCLK` | **K18** | `n18` | 22.4 MHz = 512 × Fs |
-| BCLK | `BCLK` | **R17** | `k20` | 2.9 MHz = 64 × Fs |
-| LRCK | `LRCK` | **T18** | `g20` | 44.1 kHz = Fs |
-| DOUT | `DOUT` | **M17** | `l20` | 16-bit MSB first |
-| S/PDIF out | — | — | `d20` | BMC encoded，`DRIVE=4 SLEWRATE=SLOW`（見 `pins_i5.lpf`） |
+| MCLK | `MCLK` | **K18** | `MCLK_P` | 22.4 MHz = 512 × Fs |
+| BCLK | `BCLK` | **R17** | `BCLK_P` | 2.9 MHz = 64 × Fs |
+| LRCK | `LRCK` | **T18** | `LRCK_P` | 44.1 kHz = Fs |
+| DATA | `DATA` | **M17** | `DIN_P` | 16-bit MSB first |
+| S/PDIF out | — | — | `SPDIF_OUT` | BMC encoded，`DRIVE=4 SLEWRATE=SLOW`（見 `pins_i5.lpf`） |
 | 音量 LED | `led_n` | — | **U16** | active-low open-drain；亮度依 I2S 樣本振幅 |
 
 > **新 pinmap（K18/T18/R17/M17）的實體接線尚未在板上驗證**；P&R 已確認
@@ -245,16 +247,37 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 （top-16 進 PEQ，輸出仍 16-bit + gain 224；board 目前維持 16-bit，
 `make sim_p3_2a` 驗證）。**不是 24-bit 輸出**；需真 24-bit 來源才可開。
 
-> 曾有 `b1` / `d2` 對調的錯誤，導致 `lr_edge` 每週期成立、`d20` 變成
+> 曾有 `b1` / `d2` 對調的錯誤，導致 `lr_edge` 每週期成立、`SPDIF_OUT` 變成
 > 0x5555/0xAAAA 交替波形；現已修正。
+
+
+## I/O Pin Naming Convention
+
+The I2S passthrough output ports use a `_P` suffix, matching the LPF
+constraints (`pins_i5.lpf`):
+
+| Port (RTL + LPF) | Site | Description |
+|------------------|------|-------------|
+| `MCLK_P`         | D1   | Master clock passthrough (22.4 MHz = 512×Fs) |
+| `BCLK_P`         | C1   | Bit clock passthrough (2.9 MHz = 64×Fs) |
+| `LRCK_P`         | C2   | Frame clock / LRCK passthrough (44.1 kHz = Fs) |
+| `DIN_P`          | E3   | I2S data passthrough (DATA) |
+
+> Passthrough 輸出腳位選在 D1/C1/C2/E3（排針易於示波器取樣）；SPDIF_OUT
+> 仍在 site D20。實體腳位以 `pins_i5.lpf` 為準。
+
+External I2S input ports remain `MCLK` (K18) / `BCLK` (R17) / `LRCK` (T18) /
+`DATA` (M17); `_P` marks the passthrough outputs. Actual FPGA pin sites are
+unchanged by this rename.
 
 ## 建置與燒錄
 
 ```sh
 cd i2s_spdif
 make lint           # verilator --lint-only -Wall -DSIM（non-fail，目前 0 warning）
-make sim            # 實際板級路徑 + I2S 接收器 + CDC + encoder crosscheck
+make sim            # 完整套件（9 項，見下）；失敗會非零 exit，勿用 pipe 吃掉 exit code
 make sim_board      # board-path 整合 TB（L/R、順序、rd_und）
+make sim_passthrough # 端到端音訊合約：X/Z 哨兵、rd_ptr 前進、payload 不為零
 make sim_i2s_rx     # I2S receiver 已知樣本測試
 make sim_cdc        # cdc_snapshot 單元 TB
 make sim_crosscheck # 原始 golden encoder vs 共用 spdif_tx（逐 bit 比對）
@@ -266,10 +289,17 @@ make sim_p3_2a      # 24-bit capture 單元 TB
 make replay         # 文字檔回放 + VCD（見下節）
 make synth          # board-level synthesis（等同 make synth-board）
 make build          # 產生 out/top_i2s_spdif.bit
-make flash          # 寫入 SPI flash 並讀回驗證
-make sram           # 只載入 SRAM（重開機即消失）
+make flash          # 寫入 SPI flash 並讀回驗證 + Refresh 重新組態（可靠）
+make reset          # = flash 路徑的完整重置（見下警告）
+make sram           # 只載入 SRAM（重開機即消失；見下警告）
 make clean          # 清除產生檔（整個 out/）
 ```
+
+> **`make sram`（裸 SRAM 載入）在 dirtyJtag 這條線上不可靠**（2026-12-07 實測）：
+> 偶發 `CRC ERR / EXEC Error`，更危險的是可能**回報 Done 但裝置停在空白狀態**
+> （bitstream 沒在跑）。空白裝置的簽名：JTAGG ER1/ER2 讀回全 `0x00000000`。
+> 要重置板子一律用 `make reset`（走 flash + verify + Refresh 路徑）或
+> `make flash`；懷疑板子空白時也用 `make flash` 恢復。
 
 改 RTL / LPF 後用 `make -B` 重跑，避免吃到舊 cache；每次 P&R 變更把 log
 留檔，確認 clock promoting / IOLOGIC / critical path 三項再燒錄。
@@ -289,7 +319,7 @@ synth/P&R，不碰 `pins_i5.lpf`。
 ## JTAG debug
 
 `rtl/jtag_debug.v` 使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO，
-`CHANNELS=10`。所有 observation 集中在 `rtl/spdif_debug.v`；跨域欄位先經
+`CHANNELS=12`（ER2 帶 7-bit index，硬體上限 128 ch）。所有 observation 集中在 `rtl/spdif_debug.v`；跨域欄位先經
 `cdc_snapshot`（source 端 snapshot + toggle handshake）同步到 `mclk` 才打包，
 多 bit channel 不會撕裂。**monotonic 計數器仍建議讀兩次比對**。
 ER2 的 8-bit bit counter 修正後，`select_channel()` 可穩定選到 ch0–ch9；
@@ -297,23 +327,40 @@ ch0 仍是 TAP reset 後的 ER1 預設頻道。
 
 | channel | 內容 |
 | --- | --- |
-| ch0 | `{A5, d20_mismatch[7:0], d20_unlock[7:0], d20_bad_cnt[3:0], b1_bad_cnt[3:0]}`（ER1 預設） |
+| ch0 | `{A5, spdif_mismatch[7:0], spdif_unlock[7:0], spdif_bad_cnt[3:0], b1_bad_cnt[3:0]}`（ER1 預設） |
 | ch1 | `{5A, 4'b0, in_clip, out_clip, wr_drop, rd_und, in_jump}` |
-| ch2 | `{C2, d20_min, d20_max, d20_anomaly_cnt}`：d20 both-edge interval |
+| ch2 | `{C2, spdif_min, spdif_max, spdif_anomaly_cnt}`：spdif_out both-edge interval |
 | ch3 | `{C3, b1_min, b1_max, b1_anomaly_cnt}`：BCLK rising interval |
-| ch4 | `{C4, d20_last_bad, b1_last_bad, d20_bad_cnt, b1_bad_cnt}` |
-| ch5 | `{C5, 4'h0, peq_clip[3:0], 1'b0, d20_pre[2:0], 4'h0}`：PEQ 飽和事件 + 解碼 preamble（Z=0/X=1/Y=2，可用左-only 音源驗 L/R） |
-| ch6/ch7 | `0x5A5A5A5A` / `0xA5A5A5A5` 簽名（用來驗證選到正確 channel） |
+| ch4 | `{C4, spdif_last_bad, b1_last_bad, spdif_bad_cnt, b1_bad_cnt}` |
+| ch5 | `{C5, 4'h0, peq_clip[3:0], 1'b0, spdif_pre[2:0], 4'h0}`：PEQ 飽和事件 + 解碼 preamble（Z=0/X=1/Y=2，可用左-only 音源驗 L/R） |
+| ch6 | `{D2, spdif_sample[23:8], spdif_lock, ever_det, valid_cnt[3:0], 2'b00}`：**從 SPDIF_OUT pad（site D20）實際解調出的音訊** + 解碼器健康狀態（`ever_det` 為 POR 後「至少解出一個 subframe」的 sticky 旗標；`valid_cnt` 為自由跑的解碼計數） |
+| ch7 | `{E5, tx_exp_sync, 8'h00}`：`spdif_tx` 實際打包的 payload（CDC 後的 `dbg_packed_sample`）。ch6 與 ch7 的 sample 應一致（`spdif_mismatch=0` 保證）；兩者皆 0 = pad 上是合法但靜音的串流 |
 | ch8 | `{F1, fifo_level_min[11:0], fifo_level_max[11:0]}` |
 | ch9 | `{F2, 4'h0, fifo_level[11:0], 8'h00}`：目前佔用量 |
+| ch10 | `{F3, wr_gap_sat[7:0], wr_gap_max[15:0]}`：寫端 word gap（音源斷流偵測） |
+| ch11 | `{F4, peq_clip_cnt[23:0]}`：自由跑的 PEQ clip 事件計數（不受 4-bit 飽和限制） |
 
 Headroom 三個訊號互補：`in_clip`（ch1，輸入過載）、`peq_clip`（ch5，
 PEQ 內部飽和）、`out_clip`（ch1，gain 後 full-scale；gain<1 時抓不到
 PEQ 內部飽和，故需要 ch5）。
 
-`d20_mismatch` 是「d20 解出的 audio ≠ `spdif_tx` 實際打包的 audio」的
-8-bit saturating 計數；`d20_unlock` 是 decoder lock 後再掉 lock 的次數。
+**讀速實測（2026-12-07）**：單 channel 連讀 ~80 reads/s、12-ch 全掃
+~73 reads/s（ER2 select 約 8% 需 retry，jtag_common 已兜住）。瓶頸是
+**USB round-trip（~12.5 ms/次）而非 JTAG 時脈**：6 MHz 與 12 MHz 的
+reads/s 完全相同，故維持 6 MHz。要再快需做硬體自動輪掃（host 免
+ER2 select，靠 tag 自識別）或 dirtyjtag 協議批次讀。
+
+`spdif_mismatch` 是「pad 解出的 audio ≠ `spdif_tx` 實際打包的 audio」的
+8-bit saturating 計數；`spdif_unlock` 是 decoder lock 後再掉 lock 的次數。
 ER2 讀值可用 `e.select_channel(n)` 驗證 readback 後再 `e.read_er1()`。
+
+**線上驗證「S/PDIF 有沒有真的帶音訊」**（2026-12-07 加入的工作流程）：
+讀 ch6（pad 解調 sample + lock/ever_det/valid_cnt）與 ch7（encoder 打包值）。
+判讀：`lock=1, ever_det=1, valid_cnt` 持續跳動 + sample 非零 = 端到端有音訊；
+`valid_cnt` 跳動但 sample 恆 0 = **合法但靜音的串流**（音源沒送資料或上游歸零，
+不是解碼器問題——`ever_det=1` 表示解碼器一直在解）。注意 `spdif_mismatch` 只在
+lock 之後計數，「mismatch=0」單獨不構成音訊存在的證據。ch6 的 `D2` tag 同時
+取代了舊 ch6/ch7 簽名碼的 channel 對齊檢查功能。
 
 長時間監控邏輯集中在 `host/jtag_watch.py`，舊腳本只剩薄殼 wrapper：
 
@@ -367,6 +414,59 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
 - `replay_trigger.txt`：`trigger=<source> time=<ps> frame=<n>`；`time` 單位是
   1 ps（與 VCD timescale 相同），可直接拿去定位波形。
 
+## 驗證紀錄（2026-12-07）
+
+本輪在板上抓到兩個让 S/PDIF 输出「合法但静音」的 RTL bug，均已修复并回归：
+
+```
+根因 1: fifo_read_ctrl.v 的 `assign ready = ...` 被前一轮注释整理吞进
+        `//` 行内，ready 完全无驱动。仿真中 ready=z；综合器将其解为常数，
+        板上 TX 以 sample_valid 恒真自走、payload 恒 0。
+根因 2: i2s_spdif_fifo.v 接线错误——spdif_tx.sample_pop（output strobe）
+        被接到 sample_pop_r 而非 sample_pop，FIFO 的 rd_en(sample_pop)
+        成了无驱动孤儿线：读端从未 pop，rd_data 恒 0。
+次要:   fifo_async.v rd_level 为 output wire 却用过程赋值（iverilog 拒编）；
+        fifo_bypass/peq_bypass 输入依赖非标准的 port 默认值，未连接时为 z
+        并毒化 ready——top 与 TB 已全部显式绑定 1'b0。
+```
+
+诊断路径（板级 JTAG 仪表化，见 ch5/ch6/ch7）：`spdif_pre` 恒 0（X/Y preamble
+从未出现）→ 仪表化解码器内部状态后 `lock=1, ever_det=1, valid_cnt` 高速
+跳动但 `sample=0` 且 `tx_packed=0` → 问题定位在「读端从未 pop」而非解码器。
+
+```
+make -B sim      -> 9/9 PASS（i2s_rx / board / passthrough / cdc /
+                    crosscheck x4 / activity）；sim_board 修复前 FAIL，
+                    修复后 PASS（channel routing / BMC / parity / VU）
+make -B lint     -> 0 warnings
+make -B build    -> IOLOGIC spdif_out_ioff connected (X72/Y14/PIOC)；core_clk
+                    49.21 MHz (PASS @12 MHz)；MCLK_P/BCLK_P clock nets
+                    promoted to global
+make flash       -> verify + Refresh 完成
+JTAG ch6/ch7     -> sample 019A/1D15/0C93/D847...（非零、正负交替）；
+                    tx_packed 非零；lock=1 ever_det=1；fifo_level=1023
+                    （中点锁定，修复前钉死 2048 全满）；wr_drop=0 rd_und=0
+make reset       -> 改走 flash+verify+Refresh 路径；粘性 b1_bad_cnt 1->0
+                    证实 fabric 完整重配置（旧 sram 路径不可靠，见上）
+bit SHA-256      -> accfaded5d1e0f83483a16c25e48044fae87ede387165fd67996bb5ab8caa95f
+```
+
+新测试 `tb/tb_audio_passthrough.v`（`make sim_passthrough`，已并入
+`make sim`）针对本 bug class 做双向验证：对修复后 RTL PASS；把两个根因
+分别重灌回去，测试分别以 `x/z on critical nets: 528382 cycles` 与
+`FIFO read pointer frozen: rd_ptr 0 -> 0 / level=2048 pegged / payload
+1/8185` 精准抓出。
+
+**后续修正（level watermark）**：`level_min/max` 追踪恢复 prefill gate
+（H2 曾移除）： ungated tracking 会把 boot ramp 记进水位（板上一度解读为
+min=4，实为观察脚本 ch8 位移错误——真值为 min=0）；gated 后板上面
+`ch8 min=1023 / max=1024 / now=1023`，即真实稳态水位。`sim_path` 与
+`sim_debug` 并入 `make sim`（两者都抓过套件外回归）。
+
+**流程教训**：`make -B sim 2>&1 | grep RESULT` 会吃掉 make 的非零 exit
+code——sim_board 在 elaboration 失败后其余目标静默未跑，「全部通过」是
+假象。验证仿真一律看 `echo $?` 或直接看 make 的报错行。
+
 ## 驗證紀錄（2026-12-04）
 
 ```
@@ -376,7 +476,7 @@ make -B replay -> PASS: board-path replay, 370 decoded subframes
 make -B replay REPLAY_ARGS='+trigger=frame +trigger_frame=4 +post=2'
               -> PASS: trigger frame 4, 14 decoded subframes
 make -B lint  -> 0 warnings
-make -B build -> IOLOGIC d20_ioff connected; core_clk promoted to global;
+make -B build -> IOLOGIC spdif_out_ioff connected; core_clk promoted to global;
                  core_clk fmax 32.11 MHz (PASS @12 MHz, actual 5.6 MHz);
                  critical path is FIFO BRAM output -> PEQ state update
                  (31.14 ns total: 19.67 ns logic + 11.47 ns routing)
@@ -406,7 +506,14 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
 - `CHANNEL_FROM_SAMPLE=1` 下，`spdif_tx` 的自由 `channel` 計數器只供舊版
   encoder crosscheck 的 `CHANNEL_FROM_SAMPLE=0` 參考模式使用。
 - 新 pinmap（K18/T18/R17/M17）已完成 FPGA 建置、SRAM/flash 載入及 JTAG
-  回應確認；仍需用示波器確認實際腳位的訊號、電位與邊緣。
+  回應確認；2026-12-07 已用 JTAG ch6 線上確認 SPDIF_OUT 端點輸出真實音訊
+  （sample 非零、lock 穩定）；仍需用示波器確認實際腳位的訊號、電位與邊緣。
+- dirtyJtag 的裸 SRAM 載入（`make sram`）不可靠：偶發 CRC/EXEC 錯誤，且
+  可能回報成功但裝置停在空白組態（ER1 全讀 0）。重置/載入一律走
+  `make reset` / `make flash`（flash + verify + Refresh 路徑）。
+- 板上組態為 **PEQ 啟用 + FIFO prefill 1024 正常啟動**（top 未接
+  `FIFO_BYPASS`/`PEQ_BYPASS` 參數、debug bypass 輸入綁 0）；要 A/B bypass
+  需把參數接出重燒。
 - 單元 testbench（`tb_spdif_tx` / `tb_fifo_async`）尚未整合進 Makefile，
   需手動 `iverilog` 編譯；其餘皆有 make target。
 - 2048-word FIFO midpoint trial 尚未進行長時間實機漂移/音訊量測；ch8/ch9
@@ -424,7 +531,7 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
 - Debug 碼清單（保留未刪，見 commit `928241a`）：`spdif_debug` /
   `jtag_debug` / `spdif_rx_probe` / `jitter_mon` / `i2s_input_mon` /
   `cdc_snapshot`、所有 `dbg_*` port、clip/underrun/level telemetry、
-  `d20_pre`、encoder crosscheck 使用的自由 `channel` 計數器。
+  `spdif_pre`、encoder crosscheck 使用的自由 `channel` 計數器。
 
 ## License
 

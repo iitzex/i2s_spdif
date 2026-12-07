@@ -1,3 +1,4 @@
+`default_nettype none
 // Audio-level indicator for the Colorlight i5 active-low user LED.
 // The stable sample bus and event toggle cross from BCLK to core_clk; samples
 // arrive much slower than core_clk, so the two-stage data sync settles first.

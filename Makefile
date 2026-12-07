@@ -1,5 +1,5 @@
 # I2S -> S/PDIF for Colorlight i5 (LFE5U-25F-6BG381C)
-# Board design: external I2S pass-through + S/PDIF output on d20.
+# Board design: external I2S pass-through + S/PDIF output on SPDIF_OUT.
 #
 # Layout: rtl/ board+IP RTL, tb/ testbenches, host/ JTAG python tools,
 #         out/ all generated artifacts (removed by make clean).
@@ -14,6 +14,8 @@
 #   make replay       - Replay I2S frames + VCD (REPLAY_ARGS=+vectors=...)
 #   make synth        - Alias for board-level synthesis
 #   make build        - Build top_i2s_spdif.bit (synth -> place & route -> pack)
+#   make jtag-check   - Detect FPGA over dirtyJtag and print its IDCODE
+#   make jtag-fifo-watch - Continuously log FIFO/error telemetry over JTAG
 #   make flash        - Build and write the bitstream to SPI flash (verify)
 #   make sram         - Build and load the bitstream to SRAM only
 #   make clean        - Remove generated files (out/ + stray root artifacts)
@@ -28,16 +30,19 @@ NEXTPNR  = nextpnr-ecp5
 ECPPACK  = ecppack
 ECPPACK_OPTS ?= --compress --freq 38.8
 LOADER   = openFPGALoader
+DIRTYJTAG_PATH ?= ../looptest
+JTAG_WATCH_ARGS ?=
 
 CHECK_SRC = tb/bmc_check.v                     # test-only decoder, never in board build
 
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
-BOARD_SRC = rtl/spdif_tx.v rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
+BOARD_SRC = rtl/spdif_tx.v rtl/datapath_ila.v rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v \
 	rtl/i2s_activity_led.v \
 	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
-	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v
+	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v \
+	rtl/ref_stability_mon.v
 
 BUILD = out
 JSON = $(BUILD)/$(TOP).json
@@ -62,8 +67,24 @@ $(BUILD)/$(I2S_RX_BIN): $(I2S_RX_TB) rtl/i2s_rx.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
 # ---- Board-path simulation -------------------------------------------------
-sim: sim_i2s_rx sim_board sim_cdc sim_crosscheck sim_activity
-	@echo "ALL SIMS PASS (board path, I2S capture, CDC, encoder crosscheck)"
+# sim_path (fifo_read_ctrl/input_mon unit TBs) and sim_debug are IN the suite:
+# both caught real regressions that the rest of the suite missed.
+sim: sim_i2s_rx sim_board sim_passthrough sim_path sim_debug sim_cdc sim_crosscheck sim_activity
+	@echo "ALL SIMS PASS (board path, I2S capture, passthrough contract, read ctrl, debug packing, CDC, encoder crosscheck)"
+
+# ---- End-to-end audio passthrough contract ---------------------------------
+# Guards the "valid but silent S/PDIF" bug class: x/z sentinels on the
+# critical control nets, FIFO read-pointer progress, and payload liveness.
+PASS_TB  = tb/tb_audio_passthrough.v
+PASS_BIN = tb_audio_passthrough
+
+sim_passthrough: $(BUILD)/$(PASS_BIN)
+	$(VVP) $(BUILD)/$(PASS_BIN)
+
+$(BUILD)/$(PASS_BIN): $(PASS_TB) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
+	rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
 # ---- Encoder cross-check: original golden vs spdif_tx ---------------------
 CROSS_BINS = tbcross16 tbcross24 tbcross16d tbcross24d
@@ -74,7 +95,7 @@ CROSS_DEFS_16d = -DAUDIO_WIDTH=16 -DI2S_DELAY=1
 CROSS_DEFS_24d = -DAUDIO_WIDTH=24 -DI2S_DELAY=1
 
 CROSS_TB = tb/tb_spdif_crosscheck.v
-CROSS_SRC = $(CROSS_TB) $(CHECK_SRC) tb/i2s_to_spdif_golden.v rtl/spdif_tx.v
+CROSS_SRC = $(CROSS_TB) $(CHECK_SRC) tb/i2s_to_spdif_golden.v rtl/spdif_tx.v rtl/datapath_ila.v
 
 sim_crosscheck: cross16 cross24 cross16d cross24d
 	@echo "ALL CROSSCHECKS PASS (16/24-bit, delay=0 and delay=1)"
@@ -92,10 +113,27 @@ DEBUG_BIN = tb_spdif_debug
 sim_debug: $(BUILD)/$(DEBUG_BIN)
 	$(VVP) $(BUILD)/$(DEBUG_BIN)
 
+# ---- observation-only datapath ILA ----------------------------------------
+ILA_TB  = tb/tb_datapath_ila.v
+ILA_BIN = tb_datapath_ila
+
+ILA_TX_TB  = tb/tb_spdif_tx_ila.v
+ILA_TX_BIN = tb_spdif_tx_ila
+
+sim_ila: $(BUILD)/$(ILA_BIN) $(BUILD)/$(ILA_TX_BIN)
+	$(VVP) $(BUILD)/$(ILA_BIN)
+	$(VVP) $(BUILD)/$(ILA_TX_BIN)
+
+$(BUILD)/$(ILA_BIN): $(ILA_TB) rtl/datapath_ila.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $(ILA_TB) rtl/datapath_ila.v
+
+$(BUILD)/$(ILA_TX_BIN): $(ILA_TX_TB) rtl/spdif_tx.v rtl/datapath_ila.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $(ILA_TX_TB) rtl/spdif_tx.v rtl/datapath_ila.v
+
 $(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v \
-	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/cdc_snapshot.v | $(BUILD)
+	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/datapath_ila.v rtl/cdc_snapshot.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
-		rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
+		rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/datapath_ila.v
 
 # ---- PEQ biquad unit self-check --------------------------------------------
 PEQ_TB  = tb/tb_peq_biquad.v
@@ -143,7 +181,7 @@ BOARD_BIN = tb_i2s_spdif_fifo
 sim_board: $(BUILD)/$(BOARD_BIN)
 	$(VVP) $(BUILD)/$(BOARD_BIN)
 
-$(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
+$(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
@@ -164,7 +202,7 @@ P32_BIN = tb_p3_24bit_capture
 sim_p3_2a: $(BUILD)/$(P32_BIN)
 	$(VVP) $(BUILD)/$(P32_BIN)
 
-$(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
+$(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
@@ -189,6 +227,16 @@ sim_jitter: $(BUILD)/$(JITTER_BIN)
 $(BUILD)/$(JITTER_BIN): $(JITTER_TB) rtl/jitter_mon.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $(JITTER_TB) rtl/jitter_mon.v
 
+# ---- 25 MHz reference frequency/stability monitor self-check ---------------
+CLKMON_TB  = tb/tb_ref_stability_mon.v
+CLKMON_BIN = tb_ref_stability_mon
+
+sim_clkmon: $(BUILD)/$(CLKMON_BIN)
+	$(VVP) $(BUILD)/$(CLKMON_BIN)
+
+$(BUILD)/$(CLKMON_BIN): $(CLKMON_TB) rtl/ref_stability_mon.v rtl/cdc_snapshot.v | $(BUILD)
+	$(IVERILOG) -g2012 -DSIM -o $@ $(CLKMON_TB) rtl/ref_stability_mon.v rtl/cdc_snapshot.v
+
 # ---- Replay + VCD debug harness -------------------------------------------
 # Examples:
 #   make replay
@@ -200,7 +248,7 @@ REPLAY_DEF = -DNUM_FRAMES=200
 replay: $(BUILD)/$(REPLAY_BIN)
 	$(VVP) $(BUILD)/$(REPLAY_BIN) +vcd=$(BUILD)/replay.vcd $(REPLAY_ARGS)
 
-$(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v \
+$(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v \
 	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $^
@@ -225,6 +273,14 @@ build: $(BIT)
 $(BIT): $(CFG)
 	$(ECPPACK) $(ECPPACK_OPTS) $(CFG) $@
 
+# Read-only cable/FPGA connectivity check; does not program SRAM or flash.
+jtag-check:
+	$(LOADER) $(LOADER_FLAGS) --detect
+
+jtag-fifo-watch:
+	DIRTYJTAG_PATH="$(DIRTYJTAG_PATH)" PYTHONPATH=host \
+		python3 host/jtag_fifo_watch.py $(JTAG_WATCH_ARGS)
+
 flash: build
 	$(LOADER) $(LOADER_FLAGS) -f --verify $(BIT)
 
@@ -238,6 +294,14 @@ test-synth: synth-board
 test-pnr: pnr
 test-bit: build
 test-flash: flash
+
+# reset = reliable full reconfiguration. Uses the flash+verify+Refresh path:
+# a bare SRAM load (sram) proved unreliable on this cable (CRC/EXEC errors,
+# and it can leave the device blank while still printing "Done"), whereas
+# -f --verify + Refresh demonstrably reconfigures the fabric every time.
+reset: flash
+	@echo "Board reset: bitstream verified and device reconfigured from flash."
+
 test-sram: sram
 
 
@@ -245,5 +309,5 @@ clean:
 	rm -rf $(BUILD) __pycache__
 	rm -f $(UNIT_BINS) *.vcd replay_trigger.txt
 
-.PHONY: all sim sim_i2s_rx sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_jitter sim_peq sim_path sim_activity replay synth synth-board pnr build flash sram \
+.PHONY: all sim sim_i2s_rx sim_passthrough sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_ila sim_jitter sim_clkmon sim_peq sim_path sim_activity replay synth synth-board pnr build jtag-check jtag-fifo-watch flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean sim_unit

@@ -7,9 +7,21 @@
 //
 // The test drives an interleaved stream (one strobe per channel word) and
 // checks:
-//   1. 1 kHz on one channel only: +3 dB peak (11603 +-3%), other channel 0.
-//   2. 2 kHz on one channel only: ~0.3 dB (+8509 +-3%), other channel 0.
-//   3. 1 kHz on both channels: both peaks in the +3 dB band and equal.
+//   1. 1 kHz on one channel only: the EQ peak stays in band (7520 +-3%), other
+//      channel 0.  The board coefficient set is scaled by k=0.65 for headroom,
+//      so the absolute peak is no longer the un-scaled +3 dB value.
+//   2. 2 kHz on one channel only: in the flat band (~-3.4 dB, 5510 +-3%),
+//      other channel 0.
+//   3. 1 kHz on both channels: both peaks equal.
+//   4. headroom: a full-scale 1 kHz tone on both channels must leave clip_cnt
+//      at 0 (the un-scaled filter would clip; the scaled board set cannot).
+//   5. clip counter self-check: a second instance with the canonical un-scaled
+//      numerator does saturate on DC overdrive, proving clip_cnt works and
+//      that the 0 in (4) is not a dead counter.
+//
+// clip_cnt = peq_stereo.dbg_peq_clip: the 4-bit SATURATING (not free-running)
+// max across L/R.  Nonzero means "clipped at least once"; it stops counting
+// at 15, so assertions here only test zero vs nonzero, never exact totals.
 //
 // Sample values are generated at the digital frequency 1 kHz / 44.1 kHz, so
 // the absolute simulation clock rate is irrelevant to the response.
@@ -32,6 +44,7 @@ module tb_peq_stereo;
     reg  signed [15:0] sample_in = 16'sd0;
     wire signed [15:0] sample_out;
     wire              sample_ch_out;
+    wire [3:0]        clip_cnt;
 
     always #5 clk = ~clk;
 
@@ -42,7 +55,27 @@ module tb_peq_stereo;
         .sample_ch(sample_ch),
         .sample_in(sample_in),
         .sample_out(sample_out),
-        .sample_ch_out(sample_ch_out)
+        .sample_ch_out(sample_ch_out),
+        .dbg_peq_clip(clip_cnt)
+    );
+
+    // Second instance with the canonical un-scaled +3 dB numerator.  It exists
+    // only to prove the clip counter still counts: full-scale DC overdrive
+    // saturates it (2 transient clips), while the scaled board instance cannot.
+    wire [3:0]  nom_clip_cnt;
+
+    peq_stereo #(
+        .B0(24'sh008188), .B1(24'shFF09F1), .B2(24'sh00770B),
+        .A1(24'shFF09F1), .A2(24'sh007893)
+    ) dut_nominal (
+        .clk(clk),
+        .reset_n(reset_n),
+        .sample_valid(sample_valid),
+        .sample_ch(sample_ch),
+        .sample_in(sample_in),
+        .sample_out(),
+        .sample_ch_out(),
+        .dbg_peq_clip(nom_clip_cnt)
     );
 
     integer errors = 0;
@@ -128,9 +161,9 @@ module tb_peq_stereo;
     initial begin
         repeat (4) @(posedge clk);
 
-        // ---- 1. 1 kHz, one channel: +3 dB, other channel silent ----------
+        // ---- 1. 1 kHz, one channel: in the EQ band, other channel silent --
         measure(1000, 8192, 0, p0, p1);
-        check_peak("1k boost",   p0, 11255, 11951);
+        check_peak("1k band",    p0, 7294, 7746);
         if (p1 > 1) begin
             $display("ERROR 1k isolation: silent channel peak %0d, expected 0", p1);
             errors = errors + 1;
@@ -138,9 +171,9 @@ module tb_peq_stereo;
             $display("ok    1k isolation: silent channel peak %0d", p1);
         end
 
-        // ---- 2. 2 kHz must be near unity, not the +3 dB peak -------------
+        // ---- 2. 2 kHz must be in the flat band, not the 1 kHz peak -------
         measure(2000, 8192, 0, p0, p1);
-        check_peak("2k flat", p0, 8254, 8764);
+        check_peak("2k band", p0, 5345, 5675);
         if (p1 > 1) begin
             $display("ERROR 2k isolation: silent channel peak %0d, expected 0", p1);
             errors = errors + 1;
@@ -148,11 +181,40 @@ module tb_peq_stereo;
 
         // ---- 3. same tone on both channels: equal independent states -----
         measure(1000, 8192, 1, p0, p1);
-        check_peak("both 1k ch0", p0, 11255, 11951);
-        check_peak("both 1k ch1", p1, 11255, 11951);
+        check_peak("both 1k ch0", p0, 7294, 7746);
+        check_peak("both 1k ch1", p1, 7294, 7746);
         if ((p0 - p1 > 8) || (p1 - p0 > 8)) begin
             $display("ERROR both 1k: channel mismatch %0d vs %0d", p0, p1);
             errors = errors + 1;
+        end
+
+        // ---- 4. headroom: full-scale tone must not saturate --------------
+        // The board coefficients guarantee |y| <= 0.9924 * full scale for any
+        // input, so even a full-scale 1 kHz tone (the worst realistic case;
+        // the un-scaled filter reaches 1.41x here) must leave clip_cnt at 0.
+        measure(1000, 32767, 1, p0, p1);
+        if (clip_cnt != 0) begin
+            $display("ERROR headroom: full-scale 1 kHz clipped %0d times", clip_cnt);
+            errors = errors + 1;
+        end else begin
+            $display("ok    headroom: full-scale 1 kHz clip_cnt=0");
+        end
+
+        // ---- 5. clip counter self-check ----------------------------------
+        // do_reset clears both counters.  DC full-scale overdrive saturates
+        // only the canonical un-scaled instance (2 transient clips); the
+        // scaled board instance must stay at 0.  This proves the 0 above is a
+        // working counter reading zero, not a dead counter.
+        do_reset;
+        repeat (200) push(16'sd32767, 1'b0);
+        if (nom_clip_cnt == 0) begin
+            $display("ERROR nominal instance did not clip on DC overdrive");
+            errors = errors + 1;
+        end else if (clip_cnt != 0) begin
+            $display("ERROR headroom-scaled instance clipped on DC overdrive: %0d", clip_cnt);
+            errors = errors + 1;
+        end else begin
+            $display("ok    clip counter: nominal=%0d scaled=0", nom_clip_cnt);
         end
 
         if (errors == 0)

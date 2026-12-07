@@ -3,13 +3,13 @@
 
 All monitoring modes share the same ER2 readback/retry logic (jtag_common):
 
-    ch0 = {A5, d20_mismatch[7:0], d20_unlock[7:0],
-           d20_bad_cnt[3:0], b1_bad_cnt[3:0]}
+    ch0 = {A5, spdif_mismatch[7:0], spdif_unlock[7:0],
+           spdif_bad_cnt[3:0], b1_bad_cnt[3:0]}
     ch1 = {5A, 4'b0, in_clip, out_clip, wr_drop, rd_und, in_jump}
-    ch2 = {C2, d20_min[3:0], d20_max[3:0], d20_anomaly[15:0]}
+    ch2 = {C2, spdif_min[3:0], spdif_max[3:0], spdif_anomaly[15:0]}
     ch3 = {C3, b1_min[3:0], b1_max[3:0], b1_anomaly[15:0]}
-    ch4 = {C4, d20_last_bad[7:0], b1_last_bad[7:0],
-           d20_bad_cnt[3:0], b1_bad_cnt[3:0]}
+    ch4 = {C4, spdif_last_bad[7:0], b1_last_bad[7:0],
+           spdif_bad_cnt[3:0], b1_bad_cnt[3:0]}
 
 Modes:
     payload  : ch0/ch1/ch4 max counters, CLEAN/ANOMALY summary
@@ -54,7 +54,7 @@ def decode_ch0(v):
         "raw": v,
         "mismatch": (v >> 16) & 0xFF,
         "unlock": (v >> 8) & 0xFF,
-        "d20_bad": (v >> 4) & 0xF,
+        "spdif_bad": (v >> 4) & 0xF,
         "b1_bad": v & 0xF,
     }
 
@@ -77,15 +77,15 @@ def decode_ch4(v):
         return None
     return {
         "raw": v,
-        "d20_last": (v >> 16) & 0xFF,
+        "spdif_last": (v >> 16) & 0xFF,
         "b1_last": (v >> 8) & 0xFF,
-        "d20_bad": (v >> 4) & 0xF,
+        "spdif_bad": (v >> 4) & 0xF,
         "b1_bad": v & 0xF,
     }
 
 
 def decode_interval(v, sig):
-    """ch2 (d20) / ch3 (BCLK): {tag, min[3:0], max[3:0], anomaly[15:0]}."""
+    """ch2 (spdif_out) / ch3 (BCLK): {tag, min[3:0], max[3:0], anomaly[15:0]}."""
     if ((v >> 24) & 0xFF) != sig:
         return None
     return {
@@ -109,14 +109,14 @@ def run_payload(args):
     started = time.time()
     reads = 0
     max_d = {}
-    for key in ("mismatch", "unlock", "d20_bad", "b1_bad", "in_clip",
+    for key in ("mismatch", "unlock", "spdif_bad", "b1_bad", "in_clip",
                 "out_clip", "wr_drop", "rd_und", "in_jump"):
         max_d[key] = 0
     last_bad = 0
 
-    header = ("time ch0 mismatch unlock d20bad b1bad | "
+    header = ("time ch0 mismatch unlock spdifbad b1bad | "
               "ch1 in_clip out_clip wr_drop rd_und in_jump | "
-              "ch4 d20_last b1_last")
+              "ch4 spdif_last b1_last")
     print(header)
     with open(args.log, "w") as f:
         f.write(header + "\n")
@@ -137,7 +137,7 @@ def run_payload(args):
                     max_d[key] = max(max_d[key], value)
             line = ("%6.1f %08X %3d %3d %2d %2d" %
                     (time.time() - started, d0["raw"], d0["mismatch"],
-                     d0["unlock"], d0["d20_bad"], d0["b1_bad"]))
+                     d0["unlock"], d0["spdif_bad"], d0["b1_bad"]))
 
             if reads % 10 == 0:
                 d1, e = read_channel(e, 1, decode_ch1)
@@ -151,9 +151,9 @@ def run_payload(args):
 
                 d4, e = read_channel(e, 4, decode_ch4)
                 if d4 is not None:
-                    last_bad = d4["d20_last"]
+                    last_bad = d4["spdif_last"]
                     line += (" | %08X %3d %3d" %
-                             (d4["raw"], d4["d20_last"], d4["b1_last"]))
+                             (d4["raw"], d4["spdif_last"], d4["b1_last"]))
 
             print(line, flush=True)
             f.write(line + "\n")
@@ -163,7 +163,7 @@ def run_payload(args):
             _, e = select(e, 0)  # leave ch0 selected for the next ER1 read
 
     clean = (max_d["mismatch"] == 0 and max_d["unlock"] == 0 and
-             max_d["d20_bad"] == 0 and max_d["b1_bad"] <= 1 and
+             max_d["spdif_bad"] == 0 and max_d["b1_bad"] <= 1 and
              max_d["in_clip"] == 0 and max_d["out_clip"] == 0 and
              max_d["wr_drop"] == 0 and max_d["rd_und"] == 0 and
              max_d["in_jump"] == 0)
@@ -172,7 +172,7 @@ def run_payload(args):
                "in_clip=%d out_clip=%d wr_drop=%d rd_und=%d in_jump=%d "
                "last_d20_bad=%d RESULT=%s" %
                (reads, max_d["mismatch"], max_d["unlock"],
-                max_d["d20_bad"], max_d["b1_bad"],
+                max_d["spdif_bad"], max_d["b1_bad"],
                 max_d["in_clip"], max_d["out_clip"], max_d["wr_drop"],
                 max_d["rd_und"], max_d["in_jump"], last_bad,
                 "CLEAN" if clean else "ANOMALY"))
@@ -213,16 +213,16 @@ def run_anomaly(args):
                 changed = any(d[k] != base[k] for k in d)
                 if changed:
                     events += 1
-                    line = ("%s EVENT mismatch=%d unlock=%d d20_bad=%d b1_bad=%d" %
+                    line = ("%s EVENT mismatch=%d unlock=%d spdif_bad=%d b1_bad=%d" %
                             (now(), d["mismatch"], d["unlock"],
-                             d["d20_bad"], d["b1_bad"]))
+                             d["spdif_bad"], d["b1_bad"]))
                     base = dict(d)
                 else:
                     elapsed = time.time() - t0
                     if elapsed - last_heartbeat >= 10.0:
-                        line = ("%s quiet mismatch=%d unlock=%d d20_bad=%d b1_bad=%d" %
+                        line = ("%s quiet mismatch=%d unlock=%d spdif_bad=%d b1_bad=%d" %
                                 (now(), d["mismatch"], d["unlock"],
-                                 d["d20_bad"], d["b1_bad"]))
+                                 d["spdif_bad"], d["b1_bad"]))
                         last_heartbeat = elapsed
                     else:
                         time.sleep(args.interval)
@@ -249,7 +249,7 @@ def run_interval(args):
     """ch2/ch3 edge-interval monitor (original jtag_jitter_read.py).
 
     Expected intervals (resolution = one mclk cycle = 44.6 ns):
-        d20 both-edge : 4 / 8 / 12  (1 / 2 / 3 half-cells; 12 = Z/X/Y preamble)
+        spdif_out both-edge : 4 / 8 / 12  (1 / 2 / 3 half-cells; 12 = Z/X/Y preamble)
         BCLK  rising  : 8            (BCLK = mclk/8, 50% duty)
 
     This is NOT a ps jitter meter. It latches gross interval anomalies into
@@ -262,7 +262,7 @@ def run_interval(args):
     reads = 0
     bad2 = bad3 = 0
     last_print = 0.0
-    last = {"d20": None}
+    last = {"spdif": None}
 
     with open(args.log, "w") as log:
         while time.time() - started < args.seconds:
@@ -270,26 +270,26 @@ def run_interval(args):
             v3, e = read32(e, 3)
             reads += 1
 
-            d20 = decode_ch2(v2) if v2 is not None else None
+            spdif = decode_ch2(v2) if v2 is not None else None
             b1 = decode_ch3(v3) if v3 is not None else None
-            if d20 is None:
+            if spdif is None:
                 bad2 += 1
             if b1 is None:
                 bad3 += 1
-            if d20 is not None and b1 is not None:
-                last["d20"] = d20
+            if spdif is not None and b1 is not None:
+                last["spdif"] = spdif
                 last["b1"] = b1
 
             elapsed = time.time() - started
             if elapsed - last_print >= args.interval:
-                if d20 is None or b1 is None:
+                if spdif is None or b1 is None:
                     raw2 = "%08X" % v2 if v2 is not None else "--------"
                     raw3 = "%08X" % v3 if v3 is not None else "--------"
                     line = "%s BAD_SIG ch2=%s ch3=%s" % (now(), raw2, raw3)
                 else:
-                    line = ("%s d20:min=%d max=%d anomaly=%d | "
+                    line = ("%s spdif:min=%d max=%d anomaly=%d | "
                             "b1:min=%d max=%d anomaly=%d" %
-                            (now(), d20["min"], d20["max"], d20["cnt"],
+                            (now(), spdif["min"], spdif["max"], spdif["cnt"],
                              b1["min"], b1["max"], b1["cnt"]))
                 print(line, flush=True)
                 log.write(line + "\n")
@@ -298,7 +298,7 @@ def run_interval(args):
             time.sleep(args.interval)
 
         elapsed = time.time() - started
-        d = last["d20"]
+        d = last["spdif"]
         b = last["b1"]
         summary = ["elapsed=%.1fs reads=%d bad_sig_ch2=%d bad_sig_ch3=%d" %
                    (elapsed, reads, bad2, bad3)]
@@ -307,10 +307,10 @@ def run_interval(args):
         elif d["cnt"] == 0 and b["cnt"] == 0 and bad2 == 0 and bad3 == 0:
             summary.append("RESULT PASS: no interval anomaly in %.1fs" % elapsed)
         else:
-            summary.append("RESULT ANOMALY: d20_anomaly=%d b1_anomaly=%d "
+            summary.append("RESULT ANOMALY: spdif_anomaly=%d b1_anomaly=%d "
                            "(see %s)" % (d["cnt"], b["cnt"], args.log))
         if d is not None:
-            summary.append("final d20: min=%d max=%d anomaly=%d" %
+            summary.append("final spdif: min=%d max=%d anomaly=%d" %
                            (d["min"], d["max"], d["cnt"]))
         if b is not None:
             summary.append("final b1 : min=%d max=%d anomaly=%d" %

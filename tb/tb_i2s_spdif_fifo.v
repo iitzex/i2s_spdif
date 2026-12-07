@@ -23,10 +23,12 @@ module tb_i2s_spdif_fifo;
     localparam WIDTH = 16;
     localparam FIFO_ADDR_W = 11;
     localparam FIFO_PREFILL_WORDS = 1 << (FIFO_ADDR_W - 1);
+    localparam FIFO_UNDERFILL_WORDS = 1;
 
     reg core_clk = 1'b0;
     reg reset_n  = 1'b0;
     reg bclk     = 1'b0;
+    reg bclk_enable = 1'b1;
     reg lrck     = 1'b1;
     reg i2s_data = 1'b0;
 
@@ -43,7 +45,10 @@ module tb_i2s_spdif_fifo;
     // core_clk = 2x bclk (board: 128Fs core vs 64Fs bclk).  Word write rate
     // (1 per 32 bclk) then matches S/PDIF read rate (1 per 64 core).
     always #8  core_clk = ~core_clk;  // 16ns period
-    always #16 bclk     = ~bclk;      // 32ns period
+    always #16 begin
+        if (bclk_enable)
+            bclk = ~bclk;              // 32ns period
+    end
 
     i2s_spdif_fifo #(
         .AUDIO_WIDTH(WIDTH),
@@ -51,13 +56,15 @@ module tb_i2s_spdif_fifo;
         .FIFO_ADDR_W(FIFO_ADDR_W),
         .VOLUME_GAIN_Q8(224),
         .FIFO_PREFILL_WORDS(FIFO_PREFILL_WORDS),
-        .FIFO_UNDERFILL_WORDS(0)
+        .FIFO_UNDERFILL_WORDS(FIFO_UNDERFILL_WORDS)
     ) dut (
         .core_clk(core_clk),
         .core_reset_n(reset_n),
         .bclk(bclk),
         .lrck(lrck),
         .i2s_data(i2s_data),
+        .fifo_bypass(1'b0),
+        .peq_bypass(1'b0),
         .spdif_out(spdif_out),
         .fifo_full(fifo_full),
         .fifo_empty(fifo_empty),
@@ -160,6 +167,28 @@ module tb_i2s_spdif_fifo;
         end
     endtask
 
+    task check_fifo_recovered;
+        begin
+            #1;
+            if (!dut.u_read_ctrl.prefilled || !dut.fifo_ready) begin
+                $display("ERROR FIFO did not re-arm after midpoint refill: prefilled=%b ready=%b",
+                         dut.u_read_ctrl.prefilled, dut.fifo_ready);
+                errors = errors + 1;
+            end
+            if (fifo_full || fifo_empty || !fifo_rd_valid) begin
+                $display("ERROR FIFO not valid after midpoint refill: full=%b empty=%b valid=%b",
+                         fifo_full, fifo_empty, fifo_rd_valid);
+                errors = errors + 1;
+            end
+            if ((fifo_level < FIFO_PREFILL_WORDS - FIFO_LEVEL_TOLERANCE) ||
+                (fifo_level > FIFO_PREFILL_WORDS + FIFO_LEVEL_TOLERANCE)) begin
+                $display("ERROR recovered FIFO level outside midpoint tolerance: got %0d expected %0d +/- %0d",
+                         fifo_level, FIFO_PREFILL_WORDS, FIFO_LEVEL_TOLERANCE);
+                errors = errors + 1;
+            end
+        end
+    endtask
+
     // ordering tracking
     reg order_check = 1'b0;
     reg [2:0] prev_pre = PRE_Z;
@@ -239,6 +268,7 @@ module tb_i2s_spdif_fifo;
     end
 
     integer i;
+    integer drain_cycles;
 
     initial begin
         // reset
@@ -269,12 +299,54 @@ module tb_i2s_spdif_fifo;
                 check_fifo_health();
         end
 
-        // Stop checking output order before the deliberate source pause.
+        // Pause the source and verify empty FIFO disarms playback until it
+        // has refilled to the midpoint.
         order_check = 1'b0;
-        repeat (200) @(posedge rx_clk);
-        $display("rd_und_during=%0d empty=%b rd_valid=%b full=%b level=%0d fifo_rd=%0d", rd_und, dut.fifo_empty, dut.fifo_rd_valid, dut.fifo_full, dut.fifo_rd_level, $signed(dut.fifo_rd_data[15:0]));
+        bclk_enable = 1'b0;
+        drain_cycles = 0;
+        while ((!fifo_empty || dut.u_read_ctrl.prefilled) &&
+               (drain_cycles < FIFO_PREFILL_WORDS*64 + 1024)) begin
+            @(posedge core_clk);
+            #1;
+            drain_cycles = drain_cycles + 1;
+        end
+        if (!fifo_empty || dut.u_read_ctrl.prefilled) begin
+            $display("ERROR FIFO did not disarm after source pause: empty=%b prefilled=%b level=%0d",
+                     fifo_empty, dut.u_read_ctrl.prefilled, fifo_level);
+            errors = errors + 1;
+        end
+        repeat (64*16) @(posedge core_clk);
+        #1;
+        if (rd_und != 4'd15) begin
+            $display("ERROR expected underrun counter to saturate during empty pause: %0d", rd_und);
+            errors = errors + 1;
+        end
 
-        // let decoder drain
+        // Refill to below midpoint; playback must remain disarmed.
+        bclk_enable = 1'b1;
+        for (i = 0; i < (FIFO_PREFILL_WORDS/2 - 4); i = i + 1) begin
+            send_slot(1'b0, 16'h2000);
+            send_slot(1'b1, 16'h0000);
+        end
+        #1;
+        if (dut.u_read_ctrl.prefilled || dut.fifo_ready ||
+            (fifo_level >= FIFO_PREFILL_WORDS)) begin
+            $display("ERROR FIFO re-armed before midpoint: prefilled=%b ready=%b level=%0d",
+                     dut.u_read_ctrl.prefilled, dut.fifo_ready, fifo_level);
+            errors = errors + 1;
+        end
+
+        // Cross midpoint and allow a few subframes to consume from the FIFO.
+        for (i = 0; i < 12; i = i + 1) begin
+            send_slot(1'b0, 16'h2000);
+            send_slot(1'b1, 16'h0000);
+        end
+        check_fifo_recovered();
+
+        $display("pause/resume: rebuffered in %0d core cycles, level=%0d rd_und=%0d",
+                 drain_cycles, fifo_level, rd_und);
+
+        // Allow decoder and telemetry to settle after resume.
         repeat (2000) @(posedge rx_clk);
 
         $display("---- integration results ----");
@@ -316,7 +388,7 @@ module tb_i2s_spdif_fifo;
 
     // watchdog
     initial begin
-        repeat (200000) @(posedge core_clk);
+        repeat (400000) @(posedge core_clk);
         $display("RESULT: FAIL timeout n_sf=%0d", n_sf);
         $fatal(1, "tb_i2s_spdif_fifo timed out");
     end

@@ -1,3 +1,4 @@
+`default_nettype none
 // S/PDIF receiver probe for JTAGG debug.
 // ----------------------------------------------------------------------------
 // clk = 512*Fs (4x the BMC half-cell rate).  Recovers the half-cell phase from

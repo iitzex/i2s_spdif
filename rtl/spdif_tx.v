@@ -1,3 +1,4 @@
+`default_nettype none
 // S/PDIF IEC 60958 consumer transmitter: the single BMC encoder used by the
 // board path and encoder cross-check tests.
 //
@@ -30,7 +31,12 @@ module spdif_tx #(
     output reg              spdif_out,
     output wire             underrun,     // subframe started but no fresh sample
     output wire [31:0]      dbg_out_clip,
-    output wire [15:0]      dbg_packed_sample  // observation: packed 16-bit payload
+    output wire [15:0]      dbg_packed_sample, // observation: packed 16-bit payload
+    // Observation-only datapath ILA. Not connected to audio; not exposed to JTAG here.
+    output wire [27:0]      dbg_ila_sf_data_tx,      // last packed full 28-bit subframe
+    output wire [31:0]      dbg_ila_sample_count,    // subframes captured after half_cnt==2
+    output wire             dbg_ila_triggered,       // latched on underrun
+    output wire [27:0]      dbg_ila_trigger_snapshot // sf_data_tx at underrun
 );
 
     localparam [2:0] PRE_Z = 3'd0;
@@ -213,5 +219,35 @@ module spdif_tx #(
 
     // Slot 12..27 of the 28-bit payload: exactly what was BMC-encoded.
     assign dbg_packed_sample = sf_data_tx[23:8];
+
+    // ---- observation-only datapath ILA --------------------------------------
+    // Capture sf_data_tx after it is packed at half_cnt==1; at half_cnt==2 it
+    // is stable. `sf_data_tx` is full 28-bit:
+    //   [27] parity, [26] C, [25] V=0, [24] U=0, [23:4] audio20, [3:0] aux.
+    // `sample_valid` into u_ila is NOT the same as spdif_tx.sample_valid;
+    // u_ila samples every packed subframe at half_cnt==2. Trigger is underrun.
+    // No output of u_ila feeds the audio path. `mem_flat` is not exposed here.
+    datapath_ila #(
+        .DATA_W(28),
+        .DEPTH(4),
+        .ADDR_W(2)
+    ) u_ila (
+        .clk(clk),
+        .reset_n(reset_n),
+        .arm(1'b0),
+        .capture_en(1'b1),
+        .sample_valid(half_cnt == 6'd2),
+        .data(sf_data_tx),
+        .trigger(underrun),
+        .read_addr(2'b00),
+        .mem_flat(),
+        .write_ptr(),
+        .sample_count(dbg_ila_sample_count),
+        .triggered(dbg_ila_triggered),
+        .trigger_index(),
+        .trigger_snapshot(dbg_ila_trigger_snapshot),
+        .read_data(),
+        .last_data(dbg_ila_sf_data_tx)
+    );
 
 endmodule

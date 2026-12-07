@@ -1,3 +1,4 @@
+`default_nettype none
 // Observation-only debug block for the Colorlight i5 board design.
 // ----------------------------------------------------------------------------
 // Every counter in this module lives in the mclk clock domain (22.4 MHz).
@@ -6,15 +7,20 @@
 // mixes fields sampled at different instants of the jtck domain.
 //
 // Channel layout is kept identical to the previous top-level implementation:
-//   ch0 = {A5, d20_mismatch, d20_unlock, jitter_bad_stat[7:0]}
+//   ch0 = {A5, spdif_mismatch, spdif_unlock, jitter_bad_stat[7:0]}
 //   ch1 = {5A, 4'b0, in_clip, out_clip, wr_drop, rd_und, in_jump}
-//   ch2 = d20 BMC edge-interval statistics
+//   ch2 = spdif_out BMC edge-interval statistics
 //   ch3 = b1 BCLK edge-interval statistics
 //   ch4 = combined bad-interval statistics
-//   ch5 = {d20_anomaly, b1_anomaly}
-//   ch6 = 0x5A5A5A5A, ch7 = 0xA5A5A5A5 (signatures)
+//   ch5 = {16'hC5, 4'h0, peq_clip[3:0], 1'b0, spdif_pre[2:0], 4'h0}  (PEQ clip + preamble; probe_ch5)
+//   ch6 = {D2, spdif_sample[23:8], lock, ever_det, valid_cnt[3:0], 00}
+//   ch7 = {E5, tx_exp_sync, 00} (encoder packed payload)
+//   ch8 = {F1, fifo_level_min[11:0], fifo_level_max[11:0]}
+//   ch9 = {F2, 4'h0, fifo_level[11:0], 8'h00}
+//   ch10 = {F3, wr_gap_sat[7:0], wr_gap_max[15:0]}  (source write-gap)
+//   ch11 = {F4, peq_clip_cnt[23:0]}  (free-running PEQ clip events)
 //
-// No audio-path signal is modified here: sig_d20 is the net BEFORE the d20
+// No audio-path signal is modified here: sig_spdif is the net BEFORE the spdif_out
 // IOFF. Feeding the IOFF Q back into fabric would prevent IOLOGIC packing.
 // ----------------------------------------------------------------------------
 `timescale 1ns / 1ps
@@ -23,25 +29,30 @@ module spdif_debug (
     input  wire       mclk,             // 22.4 MHz reference clock
     input  wire       reset_e2_n,     // mclk-domain reset
 
-    input  wire       sig_d20,        // spdif_out before the d20 IOFF
+
+    input  wire       sig_spdif,        // spdif_out before the spdif_out IOFF retime (pre-IOFF net)
     input  wire       sig_b1,         // external BCLK
     input  wire       core_clk,       // core_clk source domain (dbg_core/packed/peq_clip)
     input  wire [15:0] dbg_packed_sample, // core_clk domain, ~stable per subframe
     input  wire [31:0] dbg_bclk,      // bclk-domain diagnostics
+    input  wire [31:0] dbg_gap,       // bclk-domain write-gap diagnostics
     input  wire [7:0]  dbg_core,      // core_clk-domain diagnostics
     input  wire [3:0]  dbg_peq_clip,  // core_clk-domain PEQ saturation
+    input  wire [23:0] dbg_peq_clip_cnt, // core_clk-domain free-running clip events
     input  wire [11:0] dbg_fifo_level,// core_clk-domain FIFO occupancy
     input  wire [11:0] dbg_fifo_min,  // core_clk-domain FIFO level min
     input  wire [11:0] dbg_fifo_max,  // core_clk-domain FIFO level max
-    output wire [10*32-1:0] probes
+    output wire [12*32-1:0] probes
 );
 
 // ---- external-label diagnostics, synchronized into mclk ------------------
 /* verilator lint_off UNUSEDSIGNAL */
 wire [31:0] dbg_bclk_sync;  // only [11:0] packed (clip/drop/jump); tag/peak not carried
 /* verilator lint_on UNUSEDSIGNAL */
+wire [31:0] dbg_gap_sync;
 wire [7:0]  dbg_core_sync;
 wire [3:0]  dbg_peq_clip_sync;
+wire [23:0] dbg_peq_clip_cnt_sync;
 wire [15:0] tx_exp_sync;
 wire [11:0] dbg_fifo_level_sync;
 wire [11:0] dbg_fifo_min_sync;
@@ -53,6 +64,10 @@ cdc_snapshot #(.WIDTH(32)) u_sync_bclk (
     .src_clk(sig_b1), .src_rst_n(reset_e2_n), .din(dbg_bclk),
     .dst_clk(mclk),   .dst_rst_n(reset_e2_n), .dout(dbg_bclk_sync)
 );
+cdc_snapshot #(.WIDTH(32)) u_sync_gap (
+    .src_clk(sig_b1), .src_rst_n(reset_e2_n), .din(dbg_gap),
+    .dst_clk(mclk),   .dst_rst_n(reset_e2_n), .dout(dbg_gap_sync)
+);
 cdc_snapshot #(.WIDTH(8)) u_sync_core (
     .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_core),
     .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_core_sync)
@@ -60,6 +75,10 @@ cdc_snapshot #(.WIDTH(8)) u_sync_core (
 cdc_snapshot #(.WIDTH(4)) u_sync_peq_clip (
     .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_peq_clip),
     .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_peq_clip_sync)
+);
+cdc_snapshot #(.WIDTH(24)) u_sync_peq_clip_cnt (
+    .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_peq_clip_cnt),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_peq_clip_cnt_sync)
 );
 cdc_snapshot #(.WIDTH(16)) u_sync_packed (
     .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_packed_sample),
@@ -79,65 +98,65 @@ cdc_snapshot #(.WIDTH(12)) u_sync_fifo_max (
     .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_fifo_max_sync)
 );
 
-// ---- d20 payload integrity ---------------------------------------------
+// ---- spdif_out payload integrity ---------------------------------------------
 // Legal BMC edge intervals can coexist with a wrong decoded audio word.
 // Compare the decoded net feeding the IOFF with the payload spdif_tx
-// actually packed. tx_exp_sync is settled well before d20_valid asserts.
+// actually packed. tx_exp_sync is settled well before spdif_valid asserts.
 // Count only after lock: the decoder can emit one false-preamble sample
 // during startup, and the saturating counter is not cleared until POR.
 /* verilator lint_off UNUSEDSIGNAL */
-wire [23:0] d20_sample;     // only [23:8] compared; low byte is AUX padding
+wire [23:0] spdif_sample;     // only [23:8] compared; low byte is AUX padding
 /* verilator lint_on UNUSEDSIGNAL */
-wire        d20_valid;
+wire        spdif_valid;
 /* verilator lint_off UNUSEDSIGNAL */
-wire [2:0]  d20_pre;        // decoded but not packed into a JTAG channel; kept for probing
+wire [2:0]  spdif_pre;        // decoded but not packed into a JTAG channel; kept for probing
 /* verilator lint_on UNUSEDSIGNAL */
-wire        d20_lock;
+wire        spdif_lock;
 
-spdif_rx_probe u_rx_d20 (
-    .clk(mclk), .reset_n(reset_e2_n), .din(sig_d20),
-    .sample(d20_sample), .valid(d20_valid),
-    .pre(d20_pre), .lock(d20_lock)
+spdif_rx_probe u_rx_spdif (
+    .clk(mclk), .reset_n(reset_e2_n), .din(sig_spdif),
+    .sample(spdif_sample), .valid(spdif_valid),
+    .pre(spdif_pre), .lock(spdif_lock)
 );
 
-reg [7:0]  d20_mismatch;
-reg [7:0]  d20_unlock;
-reg        d20_lock_q;
+reg [7:0]  spdif_mismatch;
+reg [7:0]  spdif_unlock;
+reg        spdif_lock_q;
 
 always @(posedge mclk) begin
     if (!reset_e2_n) begin
-        d20_mismatch <= 8'd0;
-        d20_unlock   <= 8'd0;
-        d20_lock_q   <= 1'b0;
-    end else if (d20_valid) begin
-        if (d20_lock &&
-            (d20_sample[23:8] != tx_exp_sync) && (d20_mismatch != 8'hFF))
-            d20_mismatch <= d20_mismatch + 8'd1;
+        spdif_mismatch <= 8'd0;
+        spdif_unlock   <= 8'd0;
+        spdif_lock_q   <= 1'b0;
+    end else if (spdif_valid) begin
+        if (spdif_lock &&
+            (spdif_sample[23:8] != tx_exp_sync) && (spdif_mismatch != 8'hFF))
+            spdif_mismatch <= spdif_mismatch + 8'd1;
         // Only count a real lock loss after the decoder has locked once.
-        // This must stay outside the d20_lock gate above.
-        if (d20_lock_q && !d20_lock && (d20_unlock != 8'hFF))
-            d20_unlock <= d20_unlock + 8'd1;
-        d20_lock_q <= d20_lock;
+        // This must stay outside the spdif_lock gate above.
+        if (spdif_lock_q && !spdif_lock && (spdif_unlock != 8'hFF))
+            spdif_unlock <= spdif_unlock + 8'd1;
+        spdif_lock_q <= spdif_lock;
     end
 end
 
 // ---- edge-interval observation (resolution: one mclk cycle) --------------
-wire [31:0] d20_jitter_stat;
+wire [31:0] spdif_jitter_stat;
 wire [31:0] b1_jitter_stat;
 wire [31:0] jitter_bad_stat;
 
 jitter_mon u_jitter_mon (
     .ref_clk(mclk),
     .ref_rst_n(reset_e2_n),
-    .sig_d20(sig_d20),
+    .sig_spdif(sig_spdif),
     .sig_b1(sig_b1),
-    .d20_stat(d20_jitter_stat),
+    .spdif_stat(spdif_jitter_stat),
     .b1_stat(b1_jitter_stat),
     .bad_stat(jitter_bad_stat)
 );
 
 // ---- channel packing (bit layout must stay stable) ---------------------
-wire [31:0] probe_ch0 = {8'hA5, d20_mismatch, d20_unlock,
+wire [31:0] probe_ch0 = {8'hA5, spdif_mismatch, spdif_unlock,
                          jitter_bad_stat[7:0]};
 wire [31:0] probe_ch1 = {8'h5A, 4'b0000,
                          dbg_bclk_sync[11:8],   // in_clip
@@ -145,17 +164,42 @@ wire [31:0] probe_ch1 = {8'h5A, 4'b0000,
                          dbg_bclk_sync[7:4],    // wr_drop
                          dbg_core_sync[3:0],    // rd_und
                          dbg_bclk_sync[3:0]};   // in_jump
-wire [31:0] probe_ch2 = d20_jitter_stat;
+wire [31:0] probe_ch2 = spdif_jitter_stat;
 wire [31:0] probe_ch3 = b1_jitter_stat;
 wire [31:0] probe_ch4 = jitter_bad_stat;
-wire [31:0] probe_ch5 = {16'hC5, 4'h0, dbg_peq_clip_sync, 1'b0, d20_pre, 4'h0}; // PEQ clip + decoded preamble Z/X/Y
-wire [31:0] probe_ch6 = 32'h5A5A5A5A;
-wire [31:0] probe_ch7 = 32'hA5A5A5A5;
+wire [31:0] probe_ch5 = {16'hC5, 4'h0, dbg_peq_clip_sync, 1'b0, spdif_pre, 4'h0}; // PEQ clip + decoded preamble Z/X/Y
+// ch6 = {8'hD2, spdif_sample[23:8], spdif_lock, ever_det, spdif_valid_cnt[3:0], 2'b00}:
+// audio word demodulated from the actual D20 (SPDIF_OUT) pad by the independent
+// spdif_rx_probe decoder, plus decoder health: spdif_lock, a sticky
+// "at least one subframe decoded since POR" flag, and a free-running count of
+// decoded subframes. A live stream must show ever_det=1 and valid_cnt ticking.
+wire        ever_det;
+reg  [3:0]  spdif_valid_cnt;
+/* verilator lint_off PROCASSINIT */
+reg         ever_det_r = 1'b0;
+/* verilator lint_on PROCASSINIT */
+assign ever_det = ever_det_r;
+always @(posedge mclk) begin
+    if (spdif_valid) begin
+        ever_det_r    <= 1'b1;
+        spdif_valid_cnt <= spdif_valid_cnt + 4'd1;
+    end
+end
+wire [31:0] probe_ch6 = {8'hD2, spdif_sample[23:8], spdif_lock, ever_det,
+                         spdif_valid_cnt, 2'b00};
+// ch7 = {8'hE5, tx_exp_sync, 8'h00}: the payload spdif_tx actually packed
+// (CDC'd dbg_packed_sample). Compare against ch6: equal => the pad carries
+// exactly the encoded audio.
+wire [31:0] probe_ch7 = {8'hE5, tx_exp_sync, 8'h00};
 // P2-2 FIFO level telemetry (P2-1 snapshot-CDC)
 wire [31:0] probe_ch8 = {8'hF1, dbg_fifo_min_sync, dbg_fifo_max_sync}; // min/max
 wire [31:0] probe_ch9 = {8'hF2, 4'h0, dbg_fifo_level_sync, 8'h00};    // level
+wire [31:0] probe_ch10 = dbg_gap_sync;                                 // {F3, gap_sat, gap_max}
+wire [31:0] probe_ch11 = {8'hF4, dbg_peq_clip_cnt_sync};               // {F4, peq_clip_cnt[23:0]}
 
 assign probes = {
+    probe_ch11,
+    probe_ch10,
     probe_ch9, probe_ch8, probe_ch7, probe_ch6, probe_ch5, probe_ch4,
     probe_ch3, probe_ch2, probe_ch1, probe_ch0
 };

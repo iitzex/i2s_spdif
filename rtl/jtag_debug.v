@@ -1,3 +1,4 @@
+`default_nettype none
 // Reusable ECP5 JTAG debug port
 // ---------------------------------------------------------------------------
 // Uses the FPGA's hard JTAGG primitive (dedicated JTAG pins, no LPF needed):

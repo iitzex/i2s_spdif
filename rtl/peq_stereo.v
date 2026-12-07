@@ -24,68 +24,103 @@
 // NOTE: this wrapper adds one registered stage relative to feeding spdif_tx
 // directly.  Downstream channel use should track sample_ch_out, which moves
 // through the same pipeline, rather than assume any fixed parity.
+// Board coefficients = the peq_biquad canonical +3 dB @ 1 kHz / Q=2 numerator
+// scaled by k = 0.65.  Reason: that peaking filter can reach 1.527x full scale
+// for some bounded inputs (1.412x for a 1 kHz sine burst), and VOLUME_GAIN is
+// applied AFTER the PEQ, so it cannot stop the filter itself from saturating
+// on loud material.  With the numerator scaled by k <= 1/1.527 the output of
+// ANY input in [-32768, 32767] is bounded by 0.9923 * 32768 = 32517 LSB, so
+// internal saturation (the audible hard clipping) cannot happen, while the
+// +3 dB EQ shape is preserved to within coefficient rounding.  Cost: the whole
+// response sits ~3.7 dB lower (1 kHz ends up at -0.74 dB vs the input).
+// 0.65 instead of 0.655 leaves a 251 LSB margin after Q8.15 rounding.
 module peq_stereo #(
-    parameter signed [23:0] B0 = 24'sh008188,  //  33160
-    parameter signed [23:0] B1 = 24'shFF09F1,  // -62991
-    parameter signed [23:0] B2 = 24'sh00770B,  //  30475
-    parameter signed [23:0] A1 = 24'shFF09F1,  // -62991
-    parameter signed [23:0] A2 = 24'sh007893   //  30867
+    parameter signed [23:0] B0 = 24'sh005432,  //  21554 = round( 33160 * 0.65)
+    parameter signed [23:0] B1 = 24'shFF6010,  // -40944 = round(-62991 * 0.65)
+    parameter signed [23:0] B2 = 24'sh004D61,  //  19809 = round( 30475 * 0.65)
+    parameter signed [23:0] A1 = 24'shFF09F1,  // -62991 (poles unchanged)
+    parameter signed [23:0] A2 = 24'sh007893   //  30867 (poles unchanged)
 )(
     input  wire               clk,
     input  wire               reset_n,
     input  wire               sample_valid,  // one-cycle pulse per interleaved sample
     input  wire               sample_ch,     // real per-word channel: 0=left, 1=right
+    input  wire               peq_bypass = 1'b0, // bypass filter; keep channel + sample_pop
     input  wire signed [15:0] sample_in,
     output wire signed [15:0] sample_out,
     output reg                sample_ch_out, // channel of the word on sample_out
-    output wire [3:0]         dbg_peq_clip   // max saturation count across channels
+    output wire [3:0]         dbg_peq_clip,  // max saturation count across channels
+    output wire               clip_ev        // one-cycle pulse: either channel clipped
 );
 
-    reg out_ch;          // channel whose filter output is selected
+// ---------------------------------------------------------------------------
+// Two independent TDF2 biquad instances, one per channel.  When
+// peq_bypass=1 the filter is skipped (sample_out = sample_in) and the
+// biquads are effectively idle (sample_valid gated off).
+// ---------------------------------------------------------------------------
 
-    wire signed [15:0] y_ch0;
-    wire signed [15:0] y_ch1;
-    wire [3:0]         clip_ch0;
-    wire [3:0]         clip_ch1;
+reg out_ch;          // channel whose filter output is selected
 
-    peq_biquad #(
-        .B0(B0), .B1(B1), .B2(B2), .A1(A1), .A2(A2)
-    ) u_ch0 (
-        .clk(clk),
-        .reset_n(reset_n),
-        .sample_valid(sample_valid && !sample_ch),
-        .sample_in(sample_in),
-        .sample_out(y_ch0),
-        .clip_sat(clip_ch0)
-    );
+wire signed [15:0] y_ch0;
+wire signed [15:0] y_ch1;
+wire [3:0]         clip_ch0;
+wire [3:0]         clip_ch1;
 
-    peq_biquad #(
-        .B0(B0), .B1(B1), .B2(B2), .A1(A1), .A2(A2)
-    ) u_ch1 (
-        .clk(clk),
-        .reset_n(reset_n),
-        .sample_valid(sample_valid && sample_ch),
-        .sample_in(sample_in),
-        .sample_out(y_ch1),
-        .clip_sat(clip_ch1)
-    );
+// Left-channel biquad (enabled when sample_ch == 0 && !peq_bypass)
+wire clip_ev_ch0;
+wire clip_ev_ch1;
+peq_biquad #(
+    .B0(B0), .B1(B1), .B2(B2), .A1(A1), .A2(A2)
+) u_ch0 (
+    .clk(clk),
+    .reset_n(reset_n),
+    .sample_valid(sample_valid && !sample_ch && !peq_bypass),
+    .sample_in(sample_in),
+    .sample_out(y_ch0),
+    .clip_sat(clip_ch0),
+    .clip_ev(clip_ev_ch0)
+);
 
-    // At the strobe edge the enabled filter registers its new output.  Both
-    // right-hand sides read the pre-edge value of sample_ch, so out_ch ends up
-    // equal to the channel that was just updated, keeping the mux in step with
-    // the registered filter outputs.  sample_ch_out carries that same channel
-    // so downstream logic tracks the word without assuming any parity.
-    always @(posedge clk) begin
-        if (!reset_n) begin
-            out_ch       <= 1'b0;
-            sample_ch_out <= 1'b0;
-        end else if (sample_valid) begin
-            out_ch       <= sample_ch;
-            sample_ch_out <= sample_ch;
-        end
+// Right-channel biquad (enabled when sample_ch == 1 && !peq_bypass)
+peq_biquad #(
+    .B0(B0), .B1(B1), .B2(B2), .A1(A1), .A2(A2)
+) u_ch1 (
+    .clk(clk),
+    .reset_n(reset_n),
+    .sample_valid(sample_valid && sample_ch && !peq_bypass),
+    .sample_in(sample_in),
+    .sample_out(y_ch1),
+    .clip_sat(clip_ch1),
+    .clip_ev(clip_ev_ch1)
+);
+
+// ---------------------------------------------------------------------------
+// Channel selection: the filter that was just enabled drives sample_ch_out.
+// Both right-hand sides read the pre-edge value of sample_ch, so out_ch ends
+// up equal to the channel that was just updated, keeping the mux in step with
+// the registered filter outputs.  sample_ch_out carries that same channel
+// so downstream logic tracks the word without assuming any parity.
+// ---------------------------------------------------------------------------
+always @(posedge clk) begin
+    if (!reset_n) begin
+        out_ch       <= 1'b0;
+        sample_ch_out <= 1'b0;
+    end else if (sample_valid) begin
+        out_ch       <= sample_ch;
+        sample_ch_out <= sample_ch;
     end
+end
 
-    assign sample_out = out_ch ? y_ch1 : y_ch0;
-    assign dbg_peq_clip = (clip_ch0 >= clip_ch1) ? clip_ch0 : clip_ch1;
+// Combinational mux: when peq_bypass is active, pass sample_in directly;
+// otherwise select the filter output for the channel just updated.
+assign sample_out = peq_bypass ? sample_in : (out_ch ? y_ch1 : y_ch0);
+
+// Diagnostic: maximum saturation count across both channels.
+// When bypass is active both counters are held at 0 (biquads idle).
+assign dbg_peq_clip = peq_bypass ? 4'd0 : ((clip_ch0 >= clip_ch1) ? clip_ch0 : clip_ch1);
+
+// Clip event pulse: any channel clipped this cycle (bypass idles the
+// biquads, so no events can fire in bypass).
+assign clip_ev = !peq_bypass && (clip_ev_ch0 || clip_ev_ch1);
 
 endmodule

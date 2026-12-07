@@ -1,6 +1,3 @@
-`default_nettype none
-`timescale 1ns / 1ps
-
 // Single-channel parametric EQ: transposed direct-form II (TDF2) biquad,
 // signed fixed point.  TDF2 is chosen over direct-form I because the state
 // registers keep a Q15-scaled accumulator, which gives much lower round-off
@@ -9,6 +6,8 @@
 //   y[n] = b0*x[n] + s1
 //   s1'  = b1*x[n] - a1*y[n] + s2
 //   s2'  = b2*x[n] - a2*y[n]
+//
+// (state registers here are named s1_acc / s2_acc)
 //
 // Coefficients are signed 24-bit Q8.15 (actual value = coeff / 32768) and are
 // written as explicit two's-complement hex so no synthesizer needs to parse a
@@ -25,6 +24,7 @@
 // whenever Fs or the target response changes; Q15 keeps the response within
 // ~0.01 dB of the floating-point reference for this filter.
 //
+// PEQ biquad filter (TDF2 form).  Coefficients are signed 24-bit Q8.15.
 // sample_out is registered and updates on sample_valid, so the downstream
 // stage sees a stable value for the whole sample slot.
 module peq_biquad #(
@@ -36,82 +36,107 @@ module peq_biquad #(
 )(
     input  wire               clk,
     input  wire               reset_n,
-    input  wire               sample_valid,  // one-cycle pulse per input sample
+    input  wire               sample_valid, // one-cycle pulse per input sample
     input  wire signed [15:0] sample_in,
     output reg  signed [15:0] sample_out,
-    output reg  [3:0]         clip_sat    // saturation events, saturate at 15
+    output reg  [3:0]         clip_sat,   // saturation events, saturate at 15, cleared on reset
+    output wire               clip_ev     // one-cycle pulse per clip event
 );
 
     localparam integer QSHIFT = 15;            // coefficient fractional bits
+    localparam integer W_ACC  = 40;            // accumulator width
+    localparam integer W_OUT  = 16;            // output width
+    localparam integer W_ERR  = QSHIFT;        // error feedback residue width
+    // saturation thresholds in accumulator (Q15 output) scale
+    localparam signed [W_ACC-1:0] OUT_MAX_ACC = 40'sd32767;
+    localparam signed [W_ACC-1:0] OUT_MIN_ACC = -40'sd32768;
+    localparam signed [W_OUT-1:0] OUT_MAX     = 16'sd32767;
+    localparam signed [W_OUT-1:0] OUT_MIN     = -16'sd32768;
+    localparam [3:0]              CLIP_SAT_MAX = 4'd15;
 
     // TDF2 state accumulators, same Q15 scale as coeff*sample.
-    reg signed [39:0] s1, s2;
+    reg signed [W_ACC-1:0] s1_acc, s2_acc;
 
-    // 1st-order error feedback: truncation remainder carried to the next
-    // sample (cleared on saturation).  Reset in the clocked block below.
-    reg        [14:0] ef_err;
+    // 1st-order error feedback: truncation remainder carried to the next sample.
+    // W_ERR=15 bits covers the full [0, 2^QSHIFT-1] residue range, preserving
+    // DC accuracy (the EF carry makes the output mean track the ideal exactly).
+    reg [W_ERR-1:0] ef_err;
 
-    // y = b0*x + s1, plus the previous quantization remainder (1st-order
-    // error feedback), truncated toward -inf, then saturated.
+    // Output quantizer: y = b0*x + s1_acc + previous remainder, truncated
+    // toward -inf (arithmetic >>>), then saturated.
     //
     // WHY EF: the TDF2 loop feeds the saturated 16-bit output back into the
     // state, so the quantizer nonlinearity + lightly damped poles create
     // limit cycles.  Measured on this coefficient set (tb_peq_biquad):
     //   truncation          -> silence parks at -2 LSB (-84 dBFS), and a
     //                          small DC input comes out ~2 LSB low;
-    //   round-to-nearest    -> parks at -23 LSB (-63 dBFS) (P1-2, reverted);
+    //   round-to-nearest    -> parks at -23 LSB (-63 dBFS) (reverted);
     //   1st-order EF        -> parks at 0, DC mean error 0.0000 LSB.
-    // EF carries the discarded fraction (y_in mod 2^15, always in
-    // [0, 32767] for the floor quantizer) into the next sample, so the
-    // output MEAN tracks the ideal exactly; the residual is a 0/-1 LSB
-    // pattern instead of a constant offset.  Arithmetic note: adding the
-    // remainder before the shift cannot overflow (|y_acc| << 2^39).
-    wire signed [39:0] y_acc   = sample_in * B0 + s1;
-    // 17'd0 replication: ef_err is unsigned and non-negative, zero-extension
-    // into the 40-bit add is exactly what the model does.
-    wire signed [39:0] y_in    = y_acc + {25'd0, ef_err};
-    wire signed [39:0] y_shift = y_in >>> QSHIFT;
-    wire signed [15:0] y_sat =
-        (y_shift > 40'sd32767)  ? 16'sd32767 :
-        (y_shift < -40'sd32768) ? -16'sd32768 :
-                                  y_shift[15:0];
+    // EF carries the discarded fraction (y_in mod 2^QSHIFT, always in
+    // [0, 2^QSHIFT-1] for the floor quantizer) into the next sample, so the
+    // output MEAN tracks the ideal exactly.  Adding the remainder before
+    // the shift cannot overflow (|y_acc| < 2^(W_ACC-1)).
+    wire signed [W_ACC-1:0] y_acc = $signed(sample_in * B0 + s1_acc);
+    // Full-WIDTH EF residue positioned in LSBs of y_in.
+    // { {W_ACC-W_ERR{1'b0}}, ef_err } zero-extends the W_ERR-bit residue
+    // to W_ACC bits, aligned for addition with y_acc.
+    wire signed [W_ACC-1:0] y_in    = y_acc + { {W_ACC-W_ERR{1'b0}}, ef_err };
+    wire signed [W_ACC-1:0] y_shift = y_in >>> QSHIFT;
+
+    // saturation: shifted accumulator outside signed 16-bit range.
+    // (The EF remainder added before the shift can push a borderline value to
+    // +/-full-scale; that is a real saturation, so it counts.)
+    wire clip = (y_shift > OUT_MAX_ACC) || (y_shift < OUT_MIN_ACC);
+
+    wire signed [W_OUT-1:0] y_sat =
+        (y_shift > OUT_MAX_ACC) ? OUT_MAX :
+        (y_shift < OUT_MIN_ACC) ? OUT_MIN :
+                                  y_shift[W_OUT-1:0];
 
     // Next state.  Saturation is applied to y, so the feedback loop stays
     // bounded even when the input over-drives the filter.
     //
-    // NOTE (P3-3 evaluated and REVERTED): factoring s1_next into
-    // (sample_in - y_sat) * B1 when B1 == A1 is arithmetically exact, but
-    // synth_ecp5 ALREADY shares the B1/A1 multiplier in this two-multiply
-    // form (8 MULT18X18D = 2 biquads x 4: B0, B1&A1 shared, B2, A2), while
+    // Keep the two-multiply form: synth_ecp5 already shares the B1/A1 multiplier
+    // (8 MULT18X18D = 2 biquads x 4: B0, B1&A1 shared, B2, A2), while
     // the factored form maps WORSE: MULT 8 -> 11, TRELLIS_COMB +93, fmax
     // 33.4 -> 28.8 MHz.  Keep the two-multiply form.
-    wire signed [39:0] s1_next = sample_in * B1 - y_sat * A1 + s2;
-    wire signed [39:0] s2_next = sample_in * B2 - y_sat * A2;
-
-    // real clipping event: shifted accumulator outside signed 16-bit range.
-    // (The EF remainder added before the shift can push a borderline value
-    //  to +/-full-scale; that is a real saturation, so it counts.)
-    wire clip_event = (y_shift > 40'sd32767) || (y_shift < -40'sd32768);
+    wire signed [W_ACC-1:0] s1_acc_next = sample_in * B1 - y_sat * A1 + s2_acc;
+    wire signed [W_ACC-1:0] s2_acc_next = sample_in * B2 - y_sat * A2;
 
     // On clip the "remainder" is no longer a fraction (y_sat was clamped),
     // so it must not be fed back or the next sample overshoots.
-    wire [14:0] ef_next = clip_event ? 15'd0 : y_in[14:0];
+    wire [W_ERR-1:0] ef_next = clip ? {W_ERR{1'b0}} : y_in[W_ERR-1:0];
 
+    // ------------------------------------------------------------------
+    // Filter state + EF register + output (single process, sample-rate).
+    // ------------------------------------------------------------------
     always @(posedge clk) begin
         if (!reset_n) begin
-            s1         <= 40'sd0;
-            s2         <= 40'sd0;
-            ef_err     <= 15'd0;
-            sample_out <= 16'sd0;
-            clip_sat   <= 4'd0;
+            s1_acc    <= {W_ACC{1'b0}};
+            s2_acc    <= {W_ACC{1'b0}};
+            ef_err    <= {W_ERR{1'b0}};
+            sample_out<= {W_OUT{1'b0}};
         end else if (sample_valid) begin
-            s1         <= s1_next;
-            s2         <= s2_next;
-            ef_err     <= ef_next;
-            sample_out <= y_sat;
-            if (clip_event && (clip_sat != 4'd15))
-                clip_sat <= clip_sat + 4'd1;
+            s1_acc    <= s1_acc_next;
+            s2_acc    <= s2_acc_next;
+            ef_err    <= ef_next;
+            sample_out<= y_sat;
         end
     end
+
+    // clip_sat: 4-bit saturating counter, cleared on reset.
+    // Increments on each clip event (qualified by sample_valid implicitly
+    // since clip is only meaningful during sample processing).
+    always @(posedge clk) begin
+        if (!reset_n)
+            clip_sat <= 4'd0;
+        else if (sample_valid && clip && (clip_sat != CLIP_SAT_MAX))
+            clip_sat <= clip_sat + 4'd1;
+    end
+
+    // Free-running event pulse (NOT gated by the saturating counter's cap):
+    // feeds the JTAG ch11 free-running clip-event counter so saturation
+    // events are still visible after clip_sat pins at 15.
+    assign clip_ev = sample_valid && clip;
 
 endmodule

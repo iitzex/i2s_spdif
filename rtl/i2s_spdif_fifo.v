@@ -1,3 +1,4 @@
+`default_nettype none
 // Independent-clock I2S -> async BRAM FIFO -> parametric EQ -> S/PDIF.
 // Output subframe rate is core_clk/64 (= 2*Fs, L and R interleave).
 // Source Fs and output Fs must match
@@ -13,13 +14,18 @@ module i2s_spdif_fifo #(
     parameter FIFO_ADDR_W = 15,
     parameter VOLUME_GAIN_Q8 = 230,
     parameter FIFO_PREFILL_WORDS = 32,
-    parameter FIFO_UNDERFILL_WORDS = 8
+    parameter FIFO_UNDERFILL_WORDS = 8,
+    parameter FIFO_BYPASS = 0,
+    parameter PEQ_BYPASS = 0
 )(
     input  wire core_clk,
     input  wire core_reset_n,
     input  wire bclk,
     input  wire lrck,
     input  wire i2s_data,
+    // staged debug bypass; not full FIFO removal, not CDC bypass
+    input  wire fifo_bypass = 1'b0,
+    input  wire peq_bypass = 1'b0,
     output wire spdif_out,
     output wire fifo_full,
     output wire fifo_empty,
@@ -29,6 +35,9 @@ module i2s_spdif_fifo #(
     output wire [7:0]  dbg_core,          // core_clk: {out_clip, rd_und}
     output wire [15:0] dbg_packed_sample, // core_clk: packed payload observation
     output wire [3:0]  dbg_peq_clip,      // core_clk: PEQ saturation count (max ch)
+    output wire [23:0] dbg_peq_clip_cnt,  // core_clk: free-running PEQ clip events
+    // bclk: {tag, gap_sat, gap_max}; did the source stop feeding words?
+    output wire [31:0] dbg_gap,
     // P2-2 FIFO level telemetry (core_clk)
     output wire [FIFO_ADDR_W:0] dbg_fifo_level,
     output wire [FIFO_ADDR_W:0] dbg_fifo_min,
@@ -92,12 +101,18 @@ module i2s_spdif_fifo #(
         .empty(fifo_empty),
         .rd_level(fifo_rd_level)
     );
+    // spdif_tx generates the subframe pacing strobe on its sample_pop output;
+    // it is the FIFO read enable AND the per-word valid for every core_clk
+    // sink, so sample_ch_out stays aligned with the word on sample_out.
+    // (A registered copy here would deskew the channel bit from the sample.)
 
     // ---- BCLK-domain input statistics --------------------------------------
     wire [15:0] in_peak_pos;
     wire [3:0]  in_clip_sat;
     wire [3:0]  wr_drop_sat;
     wire [3:0]  in_jump_sat;
+    wire [7:0]  wr_gap_sat;
+    wire [15:0] wr_gap_max;
 
     i2s_input_mon u_input_mon (
         .bclk(bclk),
@@ -108,7 +123,9 @@ module i2s_spdif_fifo #(
         .peak_pos(in_peak_pos),
         .clip_sat(in_clip_sat),
         .drop_sat(wr_drop_sat),
-        .jump_sat(in_jump_sat)
+        .jump_sat(in_jump_sat),
+        .gap_sat(wr_gap_sat),
+        .gap_max(wr_gap_max)
     );
 
     i2s_activity_led u_activity_led (
@@ -131,17 +148,31 @@ module i2s_spdif_fifo #(
     wire signed [15:0] sample_peq_out;
     wire               sample_peq_ch;
     wire [3:0]         peq_clip;
+    wire               peq_clip_ev;
 
     peq_stereo u_peq (
         .clk(core_clk),
         .reset_n(core_reset_n),
         .sample_valid(sample_pop),
         .sample_ch(fifo_rd_ch),
+        .peq_bypass(peq_bypass || (PEQ_BYPASS != 0)),
         .sample_in(fifo_rd16),
         .sample_out(sample_peq_out),
         .sample_ch_out(sample_peq_ch),
-        .dbg_peq_clip(peq_clip)
+        .dbg_peq_clip(peq_clip),
+        .clip_ev(peq_clip_ev)
     );
+
+    // Free-running PEQ clip-event counter (JTAG ch11). Unlike the 4-bit
+    // saturating dbg_peq_clip, this keeps counting past 15 events.
+    /* verilator lint_off PROCASSINIT */
+    reg [23:0] peq_clip_cnt = 24'd0;
+    /* verilator lint_on PROCASSINIT */
+    always @(posedge core_clk) begin
+        if (core_reset_n && peq_clip_ev)
+            peq_clip_cnt <= peq_clip_cnt + 24'd1;
+    end
+    assign dbg_peq_clip_cnt = peq_clip_cnt;
 
     // ---- core-domain bootstrap gate and read statistics --------------------
     // Read/write rates are nearly equal, so at POR the FIFO is empty and
@@ -163,6 +194,7 @@ module i2s_spdif_fifo #(
         .rd_valid(fifo_rd_valid),
         .tx_underrun(tx_underrun),
         .rd_level(fifo_rd_level),
+        .bypass(fifo_bypass || (FIFO_BYPASS != 0)),
         .ready(fifo_ready),
         .underrun_sat(rd_und_sat),
         .level_min(level_min),
@@ -184,6 +216,7 @@ module i2s_spdif_fifo #(
         .sample_ch(sample_peq_ch),
         .sample_pop(sample_pop),
         .spdif_out(spdif_out),
+
         .underrun(tx_underrun),
         .dbg_out_clip(dbg_out_clip),
         .dbg_packed_sample(dbg_packed_sample)
@@ -201,6 +234,7 @@ module i2s_spdif_fifo #(
                        in_jump_sat[3:0]};
     assign dbg_core = {dbg_out_clip[3:0], rd_und_sat[3:0]};
     assign dbg_peq_clip = peq_clip;
+    assign dbg_gap = {8'hF3, wr_gap_sat, wr_gap_max};
     assign dbg_fifo_level = fifo_rd_level;
     assign dbg_fifo_min   = level_min;
     assign dbg_fifo_max   = level_max;

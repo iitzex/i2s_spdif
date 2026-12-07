@@ -22,4 +22,4 @@ jobs:
         run: make lint
 
       - name: Simulate
-        run: make -B sim
+        run: make -B sim sim_debug sim_clkmon

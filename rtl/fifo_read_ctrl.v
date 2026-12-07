@@ -17,6 +17,7 @@ module fifo_read_ctrl #(
     input  wire       rd_valid,      // !empty from the async FIFO
     input  wire       tx_underrun,   // subframe started with no fresh sample
     input  wire [ADDR_W:0] rd_level,  // FIFO occupancy in words
+    input  wire       bypass = 1'b0,   // bypass prefill/re-prefill policy
     output wire       ready,
     output reg  [3:0] underrun_sat,
     // FIFO level telemetry after startup prefill; not cleared by underrun.
@@ -35,6 +36,8 @@ module fifo_read_ctrl #(
             always @(posedge clk) begin
                 if (!reset_n)
                     prefilled <= 1'b0;
+                else if (bypass)
+                    prefilled <= 1'b1;
                 else if (!prefilled && (rd_level >= PREFILL_LEVEL))
                     prefilled <= 1'b1;
             end
@@ -42,6 +45,8 @@ module fifo_read_ctrl #(
             always @(posedge clk) begin
                 if (!reset_n)
                     prefilled <= 1'b0;
+                else if (bypass)
+                    prefilled <= 1'b1;
                 else if (!prefilled) begin
                     if (rd_level >= PREFILL_LEVEL)
                         prefilled <= 1'b1;
@@ -52,10 +57,20 @@ module fifo_read_ctrl #(
         end
     endgenerate
 
-    assign ready = rd_valid && prefilled;
+    // FIFO_BYPASS bypasses prefill/re-prefill, not the async FIFO memory,
+    // not CDC, not rd_valid, and not sample_pop. `fifo_async` still buffers.
+    // bypass=1 overrides the prefill wait: ready follows rd_valid alone
+    // (debug/test mode only; the async FIFO memory and CDC stay in the path).
+    assign ready = rd_valid && (prefilled || bypass);
 
-    // Track min/max only after startup prefill, so reset-time empty levels do
-    // not hide the operating waterline.
+    // Track min/max only after startup prefill, so the boot ramp and
+    // reset-time empty levels do not pollute the operating waterline.
+    // (Board evidence 2026-12-07: ungated tracking recorded min=4 because the
+    // tracker woke mid-ramp when MCLK/BCLK start-up skews differ; gated
+    // tracking reads ~1023/1024, the true steady-state waterline.)
+    // With sticky prefill (UNDERFILL_WORDS=0) prefilled never deasserts, so
+    // the gate cannot stall tracking. With re-buffer prefill the tracking
+    // pauses while drained -- that phase is a refill, not operating state.
     always @(posedge clk) begin
         if (!reset_n) begin
             level_min <= PREFILL_LEVEL;

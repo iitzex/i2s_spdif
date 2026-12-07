@@ -8,10 +8,10 @@ module tb_jitter_mon;
 
     reg ref_clk = 1'b0;
     reg rst_n = 1'b0;
-    reg sig_d20 = 1'b0;
+    reg sig_spdif = 1'b0;
     reg sig_b1 = 1'b0;
 
-    wire [31:0] d20_stat;
+    wire [31:0] spdif_stat;
     wire [31:0] b1_stat;
     wire [31:0] bad_stat;
 
@@ -20,21 +20,21 @@ module tb_jitter_mon;
     jitter_mon uut (
         .ref_clk(ref_clk),
         .ref_rst_n(rst_n),
-        .sig_d20(sig_d20),
+        .sig_spdif(sig_spdif),
         .sig_b1(sig_b1),
-        .d20_stat(d20_stat),
+        .spdif_stat(spdif_stat),
         .b1_stat(b1_stat),
         .bad_stat(bad_stat)
     );
 
     always #10 ref_clk = ~ref_clk;
 
-    // One d20 edge every `iv` ref_clk cycles.
+    // One spdif_out edge every `iv` ref_clk cycles.
     task drive_d20_edge;
         input integer iv;
         begin
             @(posedge ref_clk);
-            #1 sig_d20 = ~sig_d20;
+            #1 sig_spdif = ~sig_spdif;
             repeat (iv - 1) @(posedge ref_clk);
         end
     endtask
@@ -100,23 +100,23 @@ module tb_jitter_mon;
         repeat (4) @(posedge ref_clk);
 
         // ---- nominal phase -------------------------------------------------
-        // d20: 10 edges at 4 cycles, then 10 edges at 8 cycles.
+        // spdif_out: 10 edges at 4 cycles, then 10 edges at 8 cycles.
         // b1 : toggles every 4 cycles -> rising interval 8 cycles.
         fork : nominal
-            begin : d20_nominal
+            begin : spdif_nominal
                 integer i;
                 for (i = 0; i < 10; i = i + 1) begin
                     repeat (4) @(posedge ref_clk);
-                    #1 sig_d20 = ~sig_d20;
+                    #1 sig_spdif = ~sig_spdif;
                 end
                 for (i = 0; i < 10; i = i + 1) begin
                     repeat (8) @(posedge ref_clk);
-                    #1 sig_d20 = ~sig_d20;
+                    #1 sig_spdif = ~sig_spdif;
                 end
                 // legal preamble run: 3 half-cells = 12 ref_clk cycles
                 for (i = 0; i < 5; i = i + 1) begin
                     repeat (12) @(posedge ref_clk);
-                    #1 sig_d20 = ~sig_d20;
+                    #1 sig_spdif = ~sig_spdif;
                 end
             end
             begin : b1_nominal
@@ -129,12 +129,12 @@ module tb_jitter_mon;
         join
 
         repeat (4) @(posedge ref_clk);
-        check(d20_stat, 8'hC2, 4'h4, 4'hC, 16'd0, "nominal d20");
+        check(spdif_stat, 8'hC2, 4'h4, 4'hC, 16'd0, "nominal spdif_out");
         check(b1_stat,  8'hC3, 4'h8, 4'h8, 16'd0, "nominal b1");
 
         // ---- anomaly phase --------------------------------------------------
         // Reset first so counters start clean, then inject exactly one
-        // 3-cycle d20 interval and one 7-cycle b1 rising interval.
+        // 3-cycle spdif_out interval and one 7-cycle b1 rising interval.
         rst_n = 0;
         repeat (4) @(posedge ref_clk);
         rst_n = 1;
@@ -142,7 +142,7 @@ module tb_jitter_mon;
         #1 sig_b1 = 1'b0;
 
         fork : anomaly
-            begin : d20_anomaly
+            begin : spdif_anomaly
                 repeat (5) drive_d20_edge(4);
                 drive_d20_edge(3);
                 repeat (5) drive_d20_edge(4);
@@ -155,15 +155,15 @@ module tb_jitter_mon;
         join
 
         repeat (4) @(posedge ref_clk);
-        check_anomaly(d20_stat, 8'hC2, 4'h3, "anomaly d20");
+        check_anomaly(spdif_stat, 8'hC2, 4'h3, "anomaly spdif_out");
         check_anomaly(b1_stat,  8'hC3, 4'h7, "anomaly b1");
         if ((bad_stat[31:24] !== 8'hC4) ||
             (bad_stat[23:16] !== 8'd3) ||
             (bad_stat[15:8]  !== 8'd7)) begin
-            $display("FAIL bad_stat: %08h (want C4 / d20_last=3 b1_last=7)", bad_stat);
+            $display("FAIL bad_stat: %08h (want C4 / spdif_last=3 b1_last=7)", bad_stat);
             errors = errors + 1;
         end else begin
-            $display("PASS bad_stat: %08h (d20_cnt=%d b1_cnt=%d)",
+            $display("PASS bad_stat: %08h (spdif_cnt=%d b1_cnt=%d)",
                      bad_stat, bad_stat[7:4], bad_stat[3:0]);
         end
 

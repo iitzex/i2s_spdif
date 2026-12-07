@@ -1,3 +1,4 @@
+`default_nettype none
 // Minimal I2S receiver in independent BCLK domain.
 // Outputs one AUDIO_WIDTH-bit sample per channel slot for async FIFO.
 //
