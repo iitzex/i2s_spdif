@@ -151,6 +151,11 @@ _DECODERS = {
 }
 
 
+# (tag, shift) per channel, for tag-only identification of a raw ER1 word
+# without picking a decoder (auto-rotate burst reads arrive unaligned).
+CHANNEL_TAGS = {ch: SIGNATURES[ch] for ch in SIGNATURES}
+
+
 def decode(channel, value):
     """Decode an ER1 word for `channel`; None if value is None or the
     signature does not match."""
