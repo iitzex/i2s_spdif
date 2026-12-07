@@ -30,6 +30,7 @@ NEXTPNR  = nextpnr-ecp5
 ECPPACK  = ecppack
 ECPPACK_OPTS ?= --compress --freq 38.8
 LOADER   = openFPGALoader
+# dirtyjtag.py is vendored in host/; DIRTYJTAG_PATH only overrides it.
 DIRTYJTAG_PATH ?= ../looptest
 JTAG_WATCH_ARGS ?=
 
