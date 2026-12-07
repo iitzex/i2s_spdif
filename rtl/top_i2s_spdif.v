@@ -97,7 +97,7 @@ module top_i2s_spdif #(
         .AUDIO_WIDTH(16),   // external I2S source is 16-bit
         .I2S_DELAY(1),      // standard I2S: MSB one BCLK after LRCK edge
         .FIFO_ADDR_W(FIFO_ADDR_W),   // 2048-sample async FIFO
-        .VOLUME_GAIN_Q8(224), // 224/256=0.875 (3-bit, ~87.5%)
+        .VOLUME_GAIN_Q8(240), // 240/256=0.9375; zero-clip bound: 0.65*1.527*0.9375=0.930
         .FIFO_PREFILL_WORDS(FIFO_MIDPOINT),
         .FIFO_UNDERFILL_WORDS(0)
     ) u_spdif_fifo (
