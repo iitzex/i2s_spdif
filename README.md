@@ -161,8 +161,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | 檔案 | 用途 |
 | --- | --- |
 | `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
-| `host/jtag_jitter_read.py` 等舊名 | 薄殼 wrapper（--mode interval → jtag_watch 實作） |
-| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯 |
+| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read 與 auto-rotate burst） |
 | `Makefile` | `make lint`、仿真、板級 synth / build / flash / sram |
 | `pins_i5.lpf` | i5 腳位約束（見下） |
 
@@ -370,13 +369,11 @@ ER2 讀值可用 `e.select_channel(n)` 驗證 readback 後再 `e.read_er1()`。
 lock 之後計數，「mismatch=0」單獨不構成音訊存在的證據。ch6 的 `D2` tag 同時
 取代了舊 ch6/ch7 簽名碼的 channel 對齊檢查功能。
 
-長時間監控邏輯集中在 `host/jtag_watch.py`，舊腳本只剩薄殼 wrapper：
+長時間監控邏輯集中在 `host/jtag_watch.py`：
 
 ```sh
 python3 host/jtag_watch.py --mode payload  --seconds 60 --log /tmp/payload.log
 python3 host/jtag_watch.py --mode anomaly  --seconds 60 --log /tmp/anomaly.log
-python3 host/jtag_payload_hunt.py --seconds 60   # 等價 --mode payload
-python3 host/jtag_anomaly_hunt.py --seconds 60   # 等價 --mode anomaly
 ```
 
 `payload` 模式讀 ch0/ch1/ch4 並給 `CLEAN/ANOMALY` 總結；`anomaly` 模式直接讀
