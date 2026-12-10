@@ -223,7 +223,7 @@ module tb_spdif_crosscheck;
             $display("ERROR subframe count gold=%0d cand=%0d", gold_n, cand_n);
             errors = errors + 1;
         end
-        for (i = SKIP; i < CHECK + SKIP; i = i + 1) begin
+        for (i = SKIP; i < CHECK + SKIP && errors <= 8; i = i + 1) begin
             if (gold_sfs[i] !== cand_sfs[i]) begin
                 $display("ERROR sf[%0d] gold=%h cand=%h", i,
                          gold_sfs[i], cand_sfs[i]);
@@ -234,7 +234,6 @@ module tb_spdif_crosscheck;
                          gold_pres[i], cand_pres[i]);
                 errors = errors + 1;
             end
-            if (errors > 8) break;
         end
         if (errors == 0)
             $display("RESULT: PASS crosscheck width=%0d delay=%0d subframes=%0d",
