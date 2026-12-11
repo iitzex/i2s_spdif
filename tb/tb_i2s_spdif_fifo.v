@@ -31,6 +31,8 @@ module tb_i2s_spdif_fifo;
     reg bclk_enable = 1'b1;
     reg lrck     = 1'b1;
     reg i2s_data = 1'b0;
+    reg clk25    = 1'b0;   // 25 MHz board reference (Fs detect; TB periods
+                           // are far below the 44.1k window so bank stays 0)
 
     wire spdif_out;
     wire led_n;
@@ -49,6 +51,7 @@ module tb_i2s_spdif_fifo;
         if (bclk_enable)
             bclk = ~bclk;              // 32ns period
     end
+    always #20 clk25 = ~clk25;        // 40ns period (25 MHz)
 
     i2s_spdif_fifo #(
         .AUDIO_WIDTH(WIDTH),
@@ -60,6 +63,7 @@ module tb_i2s_spdif_fifo;
     ) dut (
         .core_clk(core_clk),
         .core_reset_n(reset_n),
+        .clk25(clk25),
         .bclk(bclk),
         .lrck(lrck),
         .i2s_data(i2s_data),

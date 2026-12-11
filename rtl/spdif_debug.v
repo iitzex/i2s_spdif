@@ -42,7 +42,9 @@ module spdif_debug (
     input  wire [11:0] dbg_fifo_level,// core_clk-domain FIFO occupancy
     input  wire [11:0] dbg_fifo_min,  // core_clk-domain FIFO level min
     input  wire [11:0] dbg_fifo_max,  // core_clk-domain FIFO level max
-    output wire [12*32-1:0] probes
+    input  wire        clk25,         // board 25 MHz reference (fs_detect domain)
+    input  wire [21:0] dbg_fs,        // clk25 domain: {detected, bank, period[19:0]}
+    output wire [13*32-1:0] probes
 );
 
 // ---- external-label diagnostics, synchronized into mclk ------------------
@@ -197,7 +199,26 @@ wire [31:0] probe_ch9 = {8'hF2, 4'h0, dbg_fifo_level_sync, 8'h00};    // level
 wire [31:0] probe_ch10 = dbg_gap_sync;                                 // {F3, gap_sat, gap_max}
 wire [31:0] probe_ch11 = {8'hF4, dbg_peq_clip_cnt_sync};               // {F4, peq_clip_cnt[23:0]}
 
+// ch12 (Fs detection, P3-1): {F7, detected, bank, LRCK period in CLK25
+// cycles[19:0], 2'b00}.  Synchronized from the clk25 domain with its own
+// snapshot CDC (src side has a clk25-domain POR here; dbg_fs changes only
+// once per LRCK period, so snapshot tearing is impossible by construction).
+/* verilator lint_off PROCASSINIT */
+reg [7:0] por25 = 8'd0;
+/* verilator lint_on PROCASSINIT */
+always @(posedge clk25) begin
+    if (!(&por25))
+        por25 <= por25 + 8'd1;
+end
+wire [21:0] dbg_fs_sync;
+cdc_snapshot #(.WIDTH(22)) u_sync_fs (
+    .src_clk(clk25),    .src_rst_n(&por25),   .din(dbg_fs),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_fs_sync)
+);
+wire [31:0] probe_ch12 = {8'hF7, dbg_fs_sync[21:20], dbg_fs_sync[19:0], 2'b00};
+
 assign probes = {
+    probe_ch12,
     probe_ch11,
     probe_ch10,
     probe_ch9, probe_ch8, probe_ch7, probe_ch6, probe_ch5, probe_ch4,

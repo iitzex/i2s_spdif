@@ -39,7 +39,9 @@ SIGNATURES = {
     9: (0xF2, 24),
     10: (0xF3, 24),
     11: (0xF4, 24),
-    12: (0xF5, 24),   # ref_stability_mon only
+    12: (0xF7, 24),   # Fs detection (P3-1): {detected, bank, period}.
+                      # ref_stability_mon (0xF5/0xF6) is not in this build;
+                      # if it returns it must take other indices.
     13: (0xF6, 24),   # ref_stability_mon only
 }
 
@@ -126,11 +128,22 @@ def decode_ch11(v):
 
 
 def decode_ch12(v):
-    return {"raw": v, "edges": v & 0xFFFFFF}
+    # {F7, detected, bank, LRCK period in CLK25 cycles[19:0], 2'b00}
+    period = (v >> 2) & 0xFFFFF
+    fs = 25_000_000 / period if period else 0.0
+    return {"raw": v, "detected": (v >> 23) & 1, "bank": (v >> 22) & 1,
+            "period": period, "fs_hz": round(fs, 1)}
 
 
 def decode_ch13(v):
     return {"raw": v, "gates": (v >> 16) & 0xFF, "spread": v & 0xFFFF}
+
+
+def decode_ch14(v):
+    # {F7, detected, bank, LRCK period in CLK25 cycles[19:0], 2'b00}
+    fs = 25_000_000 / ((v >> 2) & 0xFFFFF) if ((v >> 2) & 0xFFFFF) else 0.0
+    return {"raw": v, "detected": (v >> 23) & 1, "bank": (v >> 22) & 1,
+            "period": (v >> 2) & 0xFFFFF, "fs_hz": round(fs, 1)}
 
 
 _DECODERS = {
@@ -148,6 +161,7 @@ _DECODERS = {
     11: decode_ch11,
     12: decode_ch12,
     13: decode_ch13,
+    14: decode_ch14,
 }
 
 

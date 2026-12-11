@@ -45,9 +45,11 @@ module tb_audio_passthrough;
     reg bclk     = 1'b0;
     reg lrck     = 1'b1;
     reg i2s_data = 1'b0;
+    reg clk25    = 1'b0;   // Fs-detect reference; TB periods keep bank at 0
 
     always #8  core_clk = ~core_clk;   // 16 ns period (half-cell = 1 core_clk)
     always #16 bclk     = ~bclk;       // 32 ns period; 1 word per 32 bclk
+    always #20 clk25    = ~clk25;      // 25 MHz
 
     wire spdif_out;
     wire led_n;
@@ -71,6 +73,7 @@ module tb_audio_passthrough;
     ) dut (
         .core_clk(core_clk),
         .core_reset_n(reset_n),
+        .clk25(clk25),
         .bclk(bclk),
         .lrck(lrck),
         .i2s_data(i2s_data),

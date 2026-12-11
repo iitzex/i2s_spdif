@@ -34,6 +34,10 @@ module tb_peq_biquad;
         .clk(clk),
         .reset_n(reset_n),
         .sample_valid(sample_valid),
+        .state_clr(1'b0),
+        // canonical un-scaled +3 dB @ 1 kHz / Q=2 set (Q8.15)
+        .b0(24'sh008188), .b1(24'shFF09F1), .b2(24'sh00770B),
+        .a1(24'shFF09F1), .a2(24'sh007893),
         .sample_in(sample_in),
         .sample_out(sample_out)
     );

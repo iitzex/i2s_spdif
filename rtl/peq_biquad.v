@@ -24,7 +24,9 @@
 // whenever Fs or the target response changes; Q15 keeps the response within
 // ~0.01 dB of the floating-point reference for this filter.
 //
-// PEQ biquad filter (TDF2 form).  Coefficients are signed 24-bit Q8.15.
+// PEQ biquad filter (TDF2 form).  Coefficients are signed 24-bit Q8.15,
+// supplied as RUNTIME INPUTS (P3-1: the wrapper bank-selects the 44.1 kHz /
+// 48 kHz sets from fs_detect; they were compile-time generics before).
 // sample_out is registered and updates on sample_valid, so the downstream
 // stage sees a stable value for the whole sample slot.
 //
@@ -33,16 +35,16 @@
 // W_ACC scales with the sample width: max transient state ~ (|B1|+|A1|+|B2|)
 // * 2^23 * 2^15 < 2^41, so 48 bits keeps the same ~9-bit headroom the 40-bit
 // accumulator had over the 16-bit path.
-module peq_biquad #(
-    parameter signed [23:0] B0 = 24'sh008188,  //  33160
-    parameter signed [23:0] B1 = 24'shFF09F1,  // -62991
-    parameter signed [23:0] B2 = 24'sh00770B,  //  30475
-    parameter signed [23:0] A1 = 24'shFF09F1,  // -62991
-    parameter signed [23:0] A2 = 24'sh007893   //  30867
-)(
+module peq_biquad (
     input  wire               clk,
     input  wire               reset_n,
     input  wire               sample_valid, // one-cycle pulse per input sample
+    input  wire               state_clr,    // clear filter state this sample (bank switch)
+    input  wire signed [23:0] b0,
+    input  wire signed [23:0] b1,
+    input  wire signed [23:0] b2,
+    input  wire signed [23:0] a1,
+    input  wire signed [23:0] a2,
     input  wire signed [23:0] sample_in,
     output reg  signed [23:0] sample_out,
     output reg  [3:0]         clip_sat,   // saturation events, saturate at 15, cleared on reset
@@ -82,7 +84,7 @@ module peq_biquad #(
     // [0, 2^QSHIFT-1] for the floor quantizer) into the next sample, so the
     // output MEAN tracks the ideal exactly.  Adding the remainder before
     // the shift cannot overflow (|y_acc| < 2^(W_ACC-1)).
-    wire signed [W_ACC-1:0] y_acc = $signed(sample_in * B0 + s1_acc);
+    wire signed [W_ACC-1:0] y_acc = $signed(sample_in * b0 + s1_acc);
     // Full-WIDTH EF residue positioned in LSBs of y_in.
     // { {W_ACC-W_ERR{1'b0}}, ef_err } zero-extends the W_ERR-bit residue
     // to W_ACC bits, aligned for addition with y_acc.
@@ -106,8 +108,8 @@ module peq_biquad #(
     // (8 MULT18X18D = 2 biquads x 4: B0, B1&A1 shared, B2, A2), while
     // the factored form maps WORSE: MULT 8 -> 11, TRELLIS_COMB +93, fmax
     // 33.4 -> 28.8 MHz.  Keep the two-multiply form.
-    wire signed [W_ACC-1:0] s1_acc_next = sample_in * B1 - y_sat * A1 + s2_acc;
-    wire signed [W_ACC-1:0] s2_acc_next = sample_in * B2 - y_sat * A2;
+    wire signed [W_ACC-1:0] s1_acc_next = sample_in * b1 - y_sat * a1 + s2_acc;
+    wire signed [W_ACC-1:0] s2_acc_next = sample_in * b2 - y_sat * a2;
 
     // On clip the "remainder" is no longer a fraction (y_sat was clamped),
     // so it must not be fed back or the next sample overshoots.
@@ -123,10 +125,19 @@ module peq_biquad #(
             ef_err    <= {W_ERR{1'b0}};
             sample_out<= {W_OUT{1'b0}};
         end else if (sample_valid) begin
-            s1_acc    <= s1_acc_next;
-            s2_acc    <= s2_acc_next;
-            ef_err    <= ef_next;
-            sample_out<= y_sat;
+            if (state_clr) begin
+                // coefficient bank switched: stale state would ring at the
+                // old poles for thousands of samples; start the new set clean.
+                s1_acc    <= {W_ACC{1'b0}};
+                s2_acc    <= {W_ACC{1'b0}};
+                ef_err    <= {W_ERR{1'b0}};
+                sample_out<= {W_OUT{1'b0}};
+            end else begin
+                s1_acc    <= s1_acc_next;
+                s2_acc    <= s2_acc_next;
+                ef_err    <= ef_next;
+                sample_out<= y_sat;
+            end
         end
     end
 

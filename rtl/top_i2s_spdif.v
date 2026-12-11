@@ -26,6 +26,7 @@ module top_i2s_spdif #(
     input  wire BCLK,  // external bclk  (2.9 MHz)
     input  wire LRCK,  // external fsclk / LRCK (44.1 kHz)
     input  wire DATA,  // external data
+    input  wire CLK25, // board 25 MHz oscillator (Fs-detection reference)
 
     output wire LRCK_P,   // fsclk passthrough
     output wire BCLK_P,   // bclk passthrough
@@ -99,10 +100,15 @@ module top_i2s_spdif #(
         .FIFO_ADDR_W(FIFO_ADDR_W),   // 2048-sample async FIFO
         .VOLUME_GAIN_Q8(240), // 240/256=0.9375; zero-clip bound: 0.65*1.527*0.9375=0.930
         .FIFO_PREFILL_WORDS(FIFO_MIDPOINT),
-        .FIFO_UNDERFILL_WORDS(0)
+        // 512 (was 0=sticky): a source Fs switch can transiently drain the
+        // FIFO; with sticky prefill the level then never recovers (balanced
+        // rates) and the pipeline runs with a 1-word buffer (zero jitter
+        // margin, rd_und clicks).  Disarm below 512, re-arm at 1024.
+        .FIFO_UNDERFILL_WORDS(512)
     ) u_spdif_fifo (
         .core_clk(core_clk),
         .core_reset_n(reset_n),
+        .clk25(CLK25),
         .bclk(BCLK),
         .lrck(LRCK),
         .i2s_data(DATA),
@@ -125,6 +131,7 @@ module top_i2s_spdif #(
         .dbg_fifo_level(dbg_fifo_level),
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
+        .dbg_fs(dbg_fs),
         .led_n(led_n)
     );
 
@@ -144,8 +151,9 @@ module top_i2s_spdif #(
     // ---- observation + JTAG debug -----------------------------------------
     // spdif_debug observes the net BEFORE the IOFF: an IOFF Q may not also
     // feed fabric logic, or nextpnr fails to pack spdif_out_ioff into IOLOGIC.
-    wire [12*32-1:0] dbg_probes;   // spdif_debug produces 12 channels; all
+    wire [13*32-1:0] dbg_probes;   // spdif_debug produces 13 channels; all
                                    // reachable via JTAGG ER2 (7-bit index)
+    wire [21:0] dbg_fs;            // clk25 domain: {detected, bank, period}
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
@@ -153,6 +161,7 @@ module top_i2s_spdif #(
         .sig_spdif(spdif_out),
         .sig_b1(BCLK),
         .core_clk(core_clk),
+        .clk25(CLK25),
         .dbg_packed_sample(dbg_packed_sample),
         .dbg_bclk(dbg_bclk),
         .dbg_gap(dbg_gap),
@@ -162,10 +171,11 @@ module top_i2s_spdif #(
         .dbg_fifo_level(dbg_fifo_level),
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
+        .dbg_fs(dbg_fs),
         .probes(dbg_probes)
     );
 
-    jtag_debug #(.CHANNELS(12)) u_jtag_debug (
+    jtag_debug #(.CHANNELS(13)) u_jtag_debug (
         .probes(dbg_probes)
     );
 

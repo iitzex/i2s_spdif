@@ -23,6 +23,7 @@ module i2s_spdif_fifo #(
 )(
     input  wire core_clk,
     input  wire core_reset_n,
+    input  wire clk25,        // board 25 MHz reference (Fs detection)
     input  wire bclk,
     input  wire lrck,
     input  wire i2s_data,
@@ -39,6 +40,7 @@ module i2s_spdif_fifo #(
     output wire [15:0] dbg_packed_sample, // core_clk: packed payload observation
     output wire [3:0]  dbg_peq_clip,      // core_clk: PEQ saturation count (max ch)
     output wire [23:0] dbg_peq_clip_cnt,  // core_clk: free-running PEQ clip events
+    output wire [21:0] dbg_fs,            // clk25 domain: {detected, bank, period[19:0]}
     // bclk: {tag, gap_sat, gap_max}; did the source stop feeding words?
     output wire [31:0] dbg_gap,
     // P2-2 FIFO level telemetry (core_clk)
@@ -61,6 +63,40 @@ module i2s_spdif_fifo #(
     wire wr_en;
     wire [AUDIO_WIDTH-1:0] wr_data;
     wire wr_channel;
+
+    // ---- Fs detection (P3-1) ------------------------------------------------
+    // Classify the source sample rate against the independent 25 MHz board
+    // oscillator and bank-select the PEQ coefficients.  Keep-last-bank on
+    // detection loss; PEQ state is cleared inside peq_stereo on a bank change.
+    /* verilator lint_off PROCASSINIT */
+    reg [7:0] por25 = 8'd0;   // clk25-domain POR: init IS the reset
+    /* verilator lint_on PROCASSINIT */
+    always @(posedge clk25) begin
+        if (!(&por25))
+            por25 <= por25 + 8'd1;
+    end
+    wire rst25_n = &por25;
+
+    wire        fs_bank, fs_detected;
+    wire [19:0] fs_raw;
+    fs_detect u_fs_detect (
+        .clk25(clk25),
+        .reset_n(rst25_n),
+        .lrck(lrck),
+        .bank(fs_bank),
+        .detected(fs_detected),
+        .fs_raw(fs_raw)
+    );
+    assign dbg_fs = {fs_detected, fs_bank, fs_raw};
+
+    // bank into the core_clk domain: rare-changing single bit, 2FF is enough.
+    /* verilator lint_off PROCASSINIT */
+    reg bank_meta = 1'b0, bank_sync = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+    always @(posedge core_clk) begin
+        bank_meta <= fs_bank;
+        bank_sync <= bank_meta;
+    end
 
     i2s_rx #(
         .AUDIO_WIDTH(AUDIO_WIDTH),
@@ -169,6 +205,7 @@ module i2s_spdif_fifo #(
         .sample_valid(sample_pop),
         .sample_ch(fifo_rd_ch),
         .peq_bypass(peq_bypass || (PEQ_BYPASS != 0)),
+        .bank(bank_sync),
         .sample_in(fifo_rd24),
         .sample_out(sample_peq_out),
         .sample_ch_out(sample_peq_ch),

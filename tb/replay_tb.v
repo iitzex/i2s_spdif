@@ -32,8 +32,10 @@ module replay_tb;
     reg reset_n = 1'b0;
     reg lrck = 1'b1;
     reg i2s_data = 1'b0;
+    reg clk25 = 1'b0;
     always #8 core_clk = ~core_clk;
     always #16 bclk = ~bclk;
+    always #20 clk25 = ~clk25;
 
     reg [23:0] vec_left [0:MAX_FRAMES-1];
     reg [23:0] vec_right [0:MAX_FRAMES-1];
@@ -57,6 +59,7 @@ module replay_tb;
     ) dut (
         .core_clk(core_clk),
         .core_reset_n(reset_n),
+        .clk25(clk25),
         .bclk(bclk),
         .lrck(lrck),
         .i2s_data(i2s_data),
