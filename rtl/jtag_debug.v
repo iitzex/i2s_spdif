@@ -60,6 +60,7 @@ module jtag_debug #(
     /* verilator lint_off UNUSEDSIGNAL */
     // er1_dr[0]/er2_dr[0] drive JTDO1/JTDO2 (JTAGG); unused in SIM lint.
     reg [31:0] er1_dr   = 32'd0;   // ER1 shift-out register
+    reg [4:0]  er1_cnt  = 5'd0;    // shift position within the 32-bit word
     reg [7:0]  er2_dr   = 8'd0;    // ER2 readback shift-out register
     /* verilator lint_on UNUSEDSIGNAL */
     reg [7:0]  er2_in   = 8'd0;    // ER2 write capture register
@@ -98,20 +99,9 @@ module jtag_debug #(
     wire [CH_W-1:0] chan = (channel < CHANNELS[CH_W-1:0])
                          ? channel : {CH_W{1'b0}};
     wire [31:0] selected = probe_sync[chan*32 +: 32];
-
-    // ---- ER1: capture on JCE1 rising, shift out LSB first ----------------
-    always @(posedge jtck or negedge jrstn) begin
-        if (!jrstn) begin
-            er1_dr <= 32'd0;
-            jce1_q <= 1'b0;
-        end else begin
-            jce1_q <= jce1;
-            if (jce1 && !jce1_q)
-                er1_dr <= selected;
-            else if (jce1 && jshift)
-                er1_dr <= {1'b0, er1_dr[31:1]};
-        end
-    end
+    // Next channel for the streaming sweep; wraps after CHANNELS-1.
+    wire [7:0] ch_next = (channel + 8'd1 >= CHANNELS[7:0])
+                       ? 8'd0 : channel + 8'd1;
 
     // ---- ER2 readback: same shape as ER1, 8 bits -------------------------
     always @(posedge jtck or negedge jrstn) begin
@@ -127,51 +117,62 @@ module jtag_debug #(
         end
     end
 
-    // ---- ER2 write: align JTDI with jshift_q, latch at Update-DR ---------
-    // jshift_q is one JTCK behind JSHIFT because JTDI is delayed. That also
-    // leaves jshift_q high for one cycle after the 8th bit, which would shift
-    // in a stray bit and move the enable bit out of er2_in[7]. Count exactly
-    // eight bits from Capture-DR and ignore the trailing cycle.
-    // ER1 reads shift in zeros, so the enable bit stays 0 and never changes
-    // the channel accidentally.
+    // ---- ER1 read + ER2 write / channel scan -----------------------------
+    // ER1 capture on JCE1 rising, shift out LSB first.
     //
-    // Auto-rotate scan (host no longer selects channels; tags self-identify):
+    // Streaming scan: with auto mode on, a single Shift-DR of N*32 bits
+    // returns N consecutive channels. At every word boundary the next
+    // channel's probe word is preloaded (on the 32nd shift cycle), one cycle
+    // before its first bit is shifted out. A normal 32-bit read ends on that
+    // same boundary, so the next capture starts at the next channel too.
+    //
+    // ER2 write: align JTDI with jshift_q (JTDI is one JTCK behind JSHIFT),
+    // count exactly eight bits from Capture-DR, latch at Update-DR.
     //   ER2 write 0x7F  -> enable auto mode, channel restarts at 0
     //   ER2 write other -> manual mode, channel = written index
-    //   in auto mode, every ER1 read (jce1 seen) advances the channel at
-    //   that access's Update-DR, wrapping back to 0 after CHANNELS-1
     // er2_in[7] self-clears on commit, otherwise the stale enable bit would
     // re-commit the same write at every later Update-DR.
+    // ER1 reads shift in zeros, so the enable bit stays 0 and never changes
+    // the channel accidentally.
     /* verilator lint_off PROCASSINIT */
     reg auto_rot = 1'b0;   // auto-rotate scan mode
-    reg er1_seen = 1'b0;   // an ER1 capture happened since the last advance
     /* verilator lint_on PROCASSINIT */
     always @(posedge jtck or negedge jrstn) begin
         if (!jrstn) begin
+            er1_dr   <= 32'd0;
+            er1_cnt  <= 5'd0;
+            jce1_q   <= 1'b0;
             er2_in   <= 8'd0;
             er2_bit  <= 4'd0;
             channel  <= 8'd0;
             jshift_q <= 1'b0;
             auto_rot <= 1'b0;
-            er1_seen <= 1'b0;
         end else begin
             jshift_q <= jshift;
+            jce1_q   <= jce1;
             if (jce2 && !jce2_q)
                 er2_bit <= 4'd0;
             else if (jshift_q && (er2_bit < 4'd8)) begin
                 er2_in  <= {jtdi, er2_in[7:1]};  // LSB-first serial in
                 er2_bit <= er2_bit + 4'd1;
             end
-            if (jce1 && !jce1_q)
-                er1_seen <= 1'b1;
+            if (jce1 && !jce1_q) begin
+                er1_dr  <= selected;
+                er1_cnt <= 5'd0;
+            end else if (jce1 && jshift) begin
+                if (auto_rot && (er1_cnt == 5'd31)) begin
+                    er1_dr  <= probe_sync[ch_next*32 +: 32];
+                    er1_cnt <= 5'd0;
+                    channel <= ch_next;
+                end else begin
+                    er1_dr  <= {1'b0, er1_dr[31:1]};
+                    er1_cnt <= er1_cnt + 5'd1;
+                end
+            end
+            // Update-DR last so a committed ER2 write always wins.
             if (jupdate) begin
                 if (er2_in[7]) begin
-                    // commit the pending ER2 write, then self-clear the
-                    // enable bit so later Update-DRs cannot re-commit it.
-                    // er1_seen also clears: only an ER1 capture AFTER this
-                    // channel selection may advance an auto scan.
                     er2_in[7] <= 1'b0;
-                    er1_seen  <= 1'b0;
                     if (er2_in[6:0] == 7'h7F) begin
                         auto_rot <= 1'b1;
                         channel  <= 8'd0;
@@ -179,10 +180,6 @@ module jtag_debug #(
                         auto_rot <= 1'b0;
                         channel  <= {1'b0, er2_in[6:0]};
                     end
-                end else if (auto_rot && er1_seen) begin
-                    channel <= (channel == CHANNELS - 1) ? 8'd0
-                                                         : channel + 8'd1;
-                    er1_seen <= 1'b0;
                 end
             end
         end

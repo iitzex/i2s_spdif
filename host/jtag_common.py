@@ -195,6 +195,49 @@ def _pkt_select_verify(j, channel):
 
 
 MAX_SAMPLES_PER_PKT = 3  # 6 + 15*n + CMD_STOP <= 64B
+STREAM_WORDS_MAX = 11    # one continuous DR shift, see _pkt_stream_reads
+
+
+def _pkt_ir_er1(j):
+    """Leave the TAP in Run-Test/Idle with IR=ER1, changing nothing else."""
+    pkt = []
+    _ir_load(pkt, IR_ER1)
+    pkt += _clk(tms=1, pulses=1)     # Exit1-IR -> Update-IR
+    pkt += _clk(tms=0, pulses=1)     # -> Run-Test/Idle
+    pkt += [0x00]
+    j.write(pkt)
+    j.read(1)                        # IR scan still returns one TDO byte
+
+
+def _pkt_stream_reads(j, n):
+    """One packet (<=62B): n consecutive ER1 words in a single DR shift.
+
+    The fabric advances the channel every 32 shift bits while auto-rotate is
+    on (see rtl/jtag_debug.v), so no Update-DR is needed between channels.
+    Requires IR=ER1 and the TAP in Run-Test/Idle (_pkt_ir_er1 once).
+
+    XFER chunks are whole 32-bit words (<=7 words = 224 bits) so the response
+    bytes line up exactly and no padding bit splits a word.
+    """
+    assert 1 <= n <= STREAM_WORDS_MAX
+    pkt = []
+    pkt += _clk(tms=1, pulses=1)          # RTI -> Select-DR
+    pkt += _clk(tms=0, pulses=2)          # -> Capture-DR -> Shift-DR
+    rem = n
+    while rem:
+        w = min(rem, 7)
+        rem -= w
+        pkt += _xfer_pkt([0] * (w * 32))    # TDI=0, readout via XFER
+    pkt += _clk(tms=1, pulses=1)            # Shift-DR -> Exit1-DR
+    pkt += _clk(tms=1, pulses=1)            # -> Update-DR
+    pkt += _clk(tms=0, pulses=1)            # -> Run-Test/Idle
+    pkt += [0x00]
+    if len(pkt) > 64:
+        raise RuntimeError("stream packet %dB exceeds the 64B RX buffer"
+                           % len(pkt))
+    j.write(pkt)
+    rx = j.read(n * 4)
+    return [_unpack_bits(rx[i * 4:(i + 1) * 4], 32) for i in range(n)]
 
 
 def _pkt_er1_reads(j, n):
@@ -276,6 +319,15 @@ def recover(e):
     e._fast_sel = 0
     e._burst_ir = False
     e._burst_autoscan = False
+    e._stream_ir = False
+    e._stream_open = False
+    return e
+
+
+def _leave_stream(e):
+    """Return to Run-Test/Idle if a pipelined stream left the TAP in Shift-DR."""
+    if getattr(e, "_stream_open", False):
+        e = stream_close(e)
     return e
 
 
@@ -284,15 +336,24 @@ def select(e, channel):
 
     Fast: one packet carrying the write and an enable=0 readback access
     (immediate verify, same capture semantics as legacy select_channel).
+    A manual write turns the fabric auto-rotate scan off, so the cached
+    scan state is cleared here too.
     """
+    e = _leave_stream(e)
     for _ in range(6):
         try:
             if _USE_FAST:
                 rb = _pkt_select_verify(e.jtag, channel)
                 if (rb & 0x7F) == channel:
                     e._fast_sel = channel
+                    e._burst_autoscan = False
+                    e._burst_ir = False
+                    e._stream_ir = False
                     return True, e
             elif e.select_channel(channel) == channel:
+                e._burst_autoscan = False
+                e._burst_ir = False
+                e._stream_ir = False
                 return True, e
         except Exception:
             pass
@@ -307,6 +368,7 @@ def read32(e, channel):
     readback of the PREVIOUS call's write is checked here (deferred verify);
     a mismatch triggers recover + full reselect + retry.
     """
+    e = _leave_stream(e)
     if not _USE_FAST:
         ok, e = select(e, channel)
         if not ok:
@@ -324,6 +386,9 @@ def read32(e, channel):
                     "ER2 channel drifted: expected %d, read %d"
                     % (expect & 0x7F, prev & 0x7F))
             e._fast_sel = channel
+            e._burst_autoscan = False
+            e._burst_ir = False
+            e._stream_ir = False
             return value, e
         except Exception:
             pass
@@ -391,6 +456,8 @@ def enable_autoscan(e):
             if (rb & 0x7F) == 0:
                 e._burst_autoscan = True
                 e._burst_ir = False      # IR currently left at ER2
+                e._stream_ir = False
+                e._stream_open = False
                 return True, e
         except Exception:
             pass
@@ -406,6 +473,7 @@ def read32_burst(e, n):
     failures raise (the caller reconnects); enable_autoscan is re-issued
     automatically after any recover (TAP reset turns the scan off).
     """
+    e = _leave_stream(e)
     if not getattr(e, "_burst_autoscan", False):
         ok, e = enable_autoscan(e)
         if not ok:
@@ -423,3 +491,109 @@ def read32_burst(e, n):
         e._burst_ir = False
         raise
     return values, e
+
+
+def read_stream(e, n=STREAM_WORDS_MAX):
+    """Read n consecutive ER1 words in one continuous DR shift.
+
+    Returns (values, jtag). Requires auto-rotate scan (enabled here) because
+    the fabric advances the channel every 32 shift bits. Values arrive in
+    scan order starting at the current channel; each carries its own tag.
+    """
+    e = _leave_stream(e)
+    if not getattr(e, "_burst_autoscan", False):
+        ok, e = enable_autoscan(e)
+        if not ok:
+            raise RuntimeError("enable_autoscan failed")
+    if not getattr(e, "_stream_ir", False):
+        _pkt_ir_er1(e.jtag)
+        e._stream_ir = True
+    return _pkt_stream_reads(e.jtag, n), e
+
+
+# ---- cross-packet streaming + USB pipelining ----------------------------
+# The TAP can stay in Shift-DR between USB packets: the fabric only needs TCK
+# edges, and keeping the state saves the 6-7B navigation/exit per packet and
+# fits a full 12-word sweep in one 53B packet (two XFER chunks).
+STREAM_WORDS_FULL = 12   # one complete scan; 7 + 5 words, 53B packet
+
+
+def _pkt_stream_body_bytes(n):
+    """Body bytes for a packet sent while already in Shift-DR (IR=ER1)."""
+    assert 1 <= n <= STREAM_WORDS_FULL
+    pkt = []
+    rem = n
+    while rem:
+        w = min(rem, 7)
+        rem -= w
+        pkt += _xfer_pkt([0] * (w * 32))
+    pkt += [0x00]
+    if len(pkt) > 64:
+        raise RuntimeError("stream body %dB exceeds the 64B RX buffer"
+                           % len(pkt))
+    return pkt
+
+
+def _pkt_stream_enter(j):
+    """IR=ER1 + navigate RTI -> Shift-DR; leaves the TAP in Shift-DR."""
+    pkt = []
+    _ir_load(pkt, IR_ER1)
+    _nav_shift_dr(pkt)
+    pkt += [0x00]
+    j.write(pkt)
+    j.read(1)                        # IR scan returns one TDO byte
+
+
+def _pkt_stream_exit(j):
+    """Shift-DR -> Exit1-DR -> Update-DR -> Run-Test/Idle."""
+    pkt = _clk(tms=1, pulses=2) + _clk(tms=0, pulses=1) + [0x00]
+    j.write(pkt)
+
+
+def stream_open(e):
+    """Enable scan if needed and park the TAP in Shift-DR (IR=ER1)."""
+    if not getattr(e, "_burst_autoscan", False):
+        ok, e = enable_autoscan(e)
+        if not ok:
+            raise RuntimeError("enable_autoscan failed")
+    if not getattr(e, "_stream_open", False):
+        _pkt_stream_enter(e.jtag)
+        e._stream_open = True
+    return e
+
+
+def stream_close(e):
+    """Leave Shift-DR cleanly so other accesses see Run-Test/Idle."""
+    if getattr(e, "_stream_open", False):
+        try:
+            _pkt_stream_exit(e.jtag)
+        finally:
+            e._stream_open = False
+    return e
+
+
+def read_stream_pipe(e, n=STREAM_WORDS_FULL, depth=2):
+    """Pipelined stream: queue `depth` body packets, then collect responses.
+
+    Two OUT packets are already buffered by the DirtyJTAG firmware, so the
+    second packet is processed while the host is not yet reading; this hides
+    part of the ~200us USB round trip. depth > 2 overflows the adapter's
+    64B answer buffer (USBError 84), so it is capped at 2.
+
+    Returns (values, jtag); values are in scan order.
+    """
+    assert 1 <= depth <= 2
+    e = stream_open(e)
+    body = _pkt_stream_body_bytes(n)
+    try:
+        for _ in range(depth):
+            e.jtag.write(body)
+        vals = []
+        for _ in range(depth):
+            rx = e.jtag.read(n * 4)
+            vals += [_unpack_bits(rx[i * 4:(i + 1) * 4], 32)
+                     for i in range(n)]
+    except Exception:
+        e._stream_open = False       # TAP state is unknown; recover() resets
+        raise
+    return vals, e

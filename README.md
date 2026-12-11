@@ -161,7 +161,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | 檔案 | 用途 |
 | --- | --- |
 | `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
-| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read 與 auto-rotate burst） |
+| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read、auto-rotate burst、ER1 串流 `read_stream`／管線化 `read_stream_pipe`） |
 | `Makefile` | `make lint`、仿真、板級 synth / build / flash / sram |
 | `pins_i5.lpf` | i5 腳位約束（見下） |
 
@@ -356,6 +356,39 @@ Update-DR 後 +1、wrap 回 0；任何其他 ER2 寫入回到手動模式、TAP 
 ch8 min≤max、tag/簽名 miss 率）與 legacy 完全相同。RTL 行為由
 `tb_jtag_debug`（行為級 TAP + JTAGG pin model，`make sim_jtag`）覆蓋：
 手動選台、enable/wrap、TAP reset 回手動、`er2_in[7]` self-clear。
+
+**ER1 串流 + USB 管線化（2026-12-11，取代上面的舊讀速數字）**：
+auto-rotate 模式下，RTL 在 Shift-DR **每滿 32 bit** 就以 `er1_cnt` 預載下一個
+channel 的 `probe_sync` 字（第 32 個 shift edge），因此不必每字回到
+Update-DR，一個 Shift-DR 可連續讀 N 個字。host 端兩種用法：
+
+- `read_stream(e, 11)`：單一封包讀 11 字（62B，含 RTI→Shift-DR 導航與退出）。
+- `read_stream_pipe(e, 12, depth=2)`：TAP 跨封包留在 Shift-DR，每包 12 字
+  （53B，正好一次完整掃描），並先把 2 個 OUT 封包排進 adapter 再收 2 個 IN；
+  `depth=1` 可關掉管線化做 A/B。
+
+實測（2026-12-11，同一塊板；legacy/pipe 來自同一次
+`--mode ab-pipe --seconds 15`，stream 來自 `--mode ab-stream --seconds 15`）：
+
+| 模式 | reads/s | 12-ch 全掃/s | 相對 legacy |
+| --- | ---: | ---: | ---: |
+| legacy（每 channel 一封包） | 4007 | 333.9 | 1.00× |
+| stream（11 字/包，回到 RTI） | 32664 | 2722 | 8.16× |
+| pipe（12 字/包＋depth=2） | 48037 | 4003 | **11.99×** |
+
+`pipe` 的位置驗證（12 字 = 一個完整掃描，任何掉包或失鎖都會讓 `order_bad`
+上升）在 30 s / 1.44M 字、以及 60 s soak / 2.88M 字（240k 次掃描）都是
+`order_bad=0, errors=0`。`--depth 1` 同條件為 35998 reads/s（9.0×），
+證明增益來自管線化；TCK 6 MHz 以上完全飽和（8/12/16 MHz 同為 33k reads/s），
+瓶頸是每封包約 200 µs 的 USB 往返。`depth≥3` 會讓 adapter 回
+`USBError 84 (Overflow)`，故上限固定 2。
+
+切回一般模式請用 `stream_close(e)`（TAP 由 Shift-DR 回 RTI）；`read32`、
+`read_stream`、`read32_burst` 內部都會自動呼叫。`pipe` 模式的正確性閘門與
+legacy 相同；ch10 在沒有 BCLK 時固定為 0，因此 `tears≈reads/12`（legacy
+也一樣），不是資料損壞。舊 adapter 若被中斷的實驗卡住，`reset_device()` 後
+重開即可；`DirtyJTAG.__init__` 現在會先 drain EP_IN 殘留 byte，避免把上一
+個 session 的回應誤認成 CMD_INFO。
 
 `spdif_mismatch` 是「pad 解出的 audio ≠ `spdif_tx` 實際打包的 audio」的
 8-bit saturating 計數；`spdif_unlock` 是 decoder lock 後再掉 lock 的次數。

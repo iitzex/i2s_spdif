@@ -170,13 +170,35 @@ module tb_jtag_debug;
             tck(1'b1, 1'b0);  // RTI -> Select-DR
             tck(1'b0, 1'b0);  // Select-DR -> Capture-DR
             tck(1'b0, 1'b0);  // capture edge -> er1_dr = selected
-            v[0] = dut.er1_dr[0];
-            for (k = 1; k < 31; k = k + 1) begin
-                tck(1'b0, 1'b0);
-                v[k] = dut.er1_dr[0];
+            for (k = 0; k < 32; k = k + 1) begin
+                v[k] = dut.er1_dr[0];   // TDO valid before the shift edge
+                tck(k == 31, 1'b0);      // 32nd edge with TMS=1 -> Exit1-DR
             end
-            tck(1'b1, 1'b0);  // last bit + Exit1-DR
-            v[31] = dut.er1_dr[0];
+            tck(1'b1, 1'b0);  // Update-DR
+            tck(1'b0, 1'b0);  // -> Run-Test/Idle
+        end
+    endtask
+
+    // Continuous stream: one Shift-DR of nwords*32 bits, TMS=0 until the very
+    // last bit. IR must already be ER1 (ir_load leaves the TAP in RTI).
+    // TDO for each bit is sampled before its shift edge, matching the DUT.
+    reg [31:0] sw [0:15];
+    integer    sw_n;
+    task dr_stream32(input integer nwords);
+        integer k, w;
+        reg [31:0] word;
+        begin
+            tck(1'b1, 1'b0);  // RTI -> Select-DR
+            tck(1'b0, 1'b0);  // Select-DR -> Capture-DR
+            tck(1'b0, 1'b0);  // capture edge -> er1_dr = selected
+            for (w = 0; w < nwords; w = w + 1) begin
+                for (k = 0; k < 32; k = k + 1) begin
+                    word[k] = dut.er1_dr[0];
+                    tck((w == nwords - 1) && (k == 31), 1'b0);
+                end
+                sw[w] = word;
+            end
+            sw_n = nwords;
             tck(1'b1, 1'b0);  // Update-DR
             tck(1'b0, 1'b0);  // -> Run-Test/Idle
         end
@@ -253,6 +275,18 @@ module tb_jtag_debug;
             dr_read32(v32);
             expect32(v32, expected_ch(i), "auto wrap ch");
         end
+
+        // 3b. streaming scan: one continuous DR shift returns consecutive
+        // channels without leaving Shift-DR (host packs 11 reads per packet).
+        ir_load(IR_ER1);
+        dr_stream32(11);
+        for (i = 0; i < 11; i = i + 1)
+            expect32(sw[i], expected_ch(i), "stream ch");
+        ir_load(IR_ER1);
+        dr_stream32(11);            // continues at ch11, then wraps
+        for (i = 0; i < 11; i = i + 1)
+            expect32(sw[i], expected_ch((11 + i) % CHANNELS),
+                     "stream wrap ch");
 
         // 4. TAP reset leaves auto mode, channel 0
         tap_reset();

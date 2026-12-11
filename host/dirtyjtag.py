@@ -68,9 +68,30 @@ class DirtyJTAG:
 
     def __init__(self, khz=6000, dev=None):
         self.dev = dev if dev is not None else find_device()
-        if self.dev.is_kernel_driver_active(0):
-            self.dev.detach_kernel_driver(0)
-        usb.util.claim_interface(self.dev, 0)
+        # macOS/pyusb reports a phantom kernel driver after an aborted
+        # session; detaching then fails with "Access denied". Ignore it and
+        # retry once after a USB reset, so a wedged adapter does not need a
+        # physical replug.
+        try:
+            if self.dev.is_kernel_driver_active(0):
+                self.dev.detach_kernel_driver(0)
+        except usb.core.USBError:
+            pass
+        try:
+            usb.util.claim_interface(self.dev, 0)
+        except usb.core.USBError:
+            self.dev.reset()
+            time.sleep(0.5)
+            usb.util.claim_interface(self.dev, 0)
+
+        # An aborted session leaves response bytes queued in EP_IN, which
+        # would be mistaken for this session's CMD_INFO reply. Drain until
+        # the endpoint times out (20ms on an idle adapter).
+        for _ in range(64):
+            try:
+                self.dev.read(EP_IN, 64, 20)
+            except usb.core.USBError:
+                break
 
         self.write([CMD_INFO, CMD_STOP])
         info = bytes(self.dev.read(EP_IN, 64, 1000))
