@@ -29,7 +29,7 @@ YOSYS    = yosys
 NEXTPNR  = nextpnr-ecp5
 ECPPACK  = ecppack
 ECPPACK_OPTS ?= --compress --freq 38.8
-LOADER   = openFPGALoader
+LOADER   ?= /opt/homebrew/bin/openFPGALoader
 # dirtyjtag.py is vendored in host/; DIRTYJTAG_PATH only overrides it.
 DIRTYJTAG_PATH ?= ../looptest
 JTAG_WATCH_ARGS ?=
@@ -39,7 +39,7 @@ CHECK_SRC = tb/bmc_check.v                     # test-only decoder, never in boa
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
 BOARD_SRC = rtl/spdif_tx.v rtl/datapath_ila.v rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
-	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/i2s_input_mon.v \
+	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_input_mon.v \
 	rtl/i2s_activity_led.v \
 	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
 	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v \
@@ -50,7 +50,9 @@ JSON = $(BUILD)/$(TOP).json
 CFG  = $(BUILD)/$(TOP)_out.config
 BIT  = $(BUILD)/$(TOP).bit
 
-LOADER_FLAGS = -c dirtyJtag --freq=6000000
+# 6 MHz proved flaky over the Fresco hub chain (CRC/EXEC on bulk transfers);
+# 2 MHz + direct root-port plug is the verified-stable combo (2026-12-11).
+LOADER_FLAGS = -c dirtyJtag --freq=2000000
 
 all: sim
 
@@ -83,7 +85,7 @@ sim_passthrough: $(BUILD)/$(PASS_BIN)
 	$(VVP) $(BUILD)/$(PASS_BIN)
 
 $(BUILD)/$(PASS_BIN): $(PASS_TB) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
-	rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
@@ -193,7 +195,7 @@ sim_board: $(BUILD)/$(BOARD_BIN)
 	$(VVP) $(BUILD)/$(BOARD_BIN)
 
 $(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
-	rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
 
@@ -214,9 +216,19 @@ sim_p3_2a: $(BUILD)/$(P32_BIN)
 	$(VVP) $(BUILD)/$(P32_BIN)
 
 $(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
-	rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
+	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/peq_biquad.v rtl/peq_stereo.v rtl/fs_detect.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM -o $@ $^
+
+# ---- P3-1 Fs detection (44.1/48 kHz bank select) ---------------------------
+FS_TB  = tb/tb_fs_detect.v
+FS_BIN = tb_fs_detect
+
+sim_fs: $(BUILD)/$(FS_BIN)
+	$(VVP) $(BUILD)/$(FS_BIN)
+
+$(BUILD)/$(FS_BIN): $(FS_TB) rtl/fs_detect.v | $(BUILD)
+	$(IVERILOG) -g2012 -o $@ $^
 
 # ---- P2-1 CDC snapshot self-check ------------------------------------------
 CDC_TB  = tb/tb_cdc_snapshot.v
@@ -260,7 +272,7 @@ replay: $(BUILD)/$(REPLAY_BIN)
 	$(VVP) $(BUILD)/$(REPLAY_BIN) +vcd=$(BUILD)/replay.vcd $(REPLAY_ARGS)
 
 $(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v \
-	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
 	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $^
 
@@ -287,6 +299,12 @@ $(BIT): $(CFG)
 # Read-only cable/FPGA connectivity check; does not program SRAM or flash.
 jtag-check:
 	$(LOADER) $(LOADER_FLAGS) --detect
+
+# soft reset: JTAG LSC_REFRESH (IR 0x79), reconfigures fabric from flash.
+# Survives cables where bulk SRAM/flash transfers fail (few IR/DR bits only).
+jtag-reset:
+	DIRTYJTAG_PATH="$(DIRTYJTAG_PATH)" PYTHONPATH=host \
+		python3 host/jtag_reset.py $(JTAG_RESET_ARGS)
 
 jtag-fifo-watch:
 	DIRTYJTAG_PATH="$(DIRTYJTAG_PATH)" PYTHONPATH=host \
