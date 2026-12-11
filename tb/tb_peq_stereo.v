@@ -26,6 +26,10 @@
 // Sample values are generated at the digital frequency 1 kHz / 44.1 kHz, so
 // the absolute simulation clock rate is irrelevant to the response.
 //
+// P3-2B: the datapath is 24-bit.  All amplitudes and expected peaks below are
+// the original 16-bit values scaled by 2^8 (MSB-aligned into 24 bits); the
+// filter response is scale-invariant, so the bands scale exactly.
+//
 // Build/run manually:
 //   iverilog -g2012 -o out/tb_peq_stereo tb/tb_peq_stereo.v \
 //       rtl/peq_stereo.v rtl/peq_biquad.v
@@ -41,8 +45,8 @@ module tb_peq_stereo;
     reg               reset_n = 1'b0;
     reg               sample_valid = 1'b0;
     reg               sample_ch = 1'b0;
-    reg  signed [15:0] sample_in = 16'sd0;
-    wire signed [15:0] sample_out;
+    reg  signed [23:0] sample_in = 24'sd0;
+    wire signed [23:0] sample_out;
     wire              sample_ch_out;
     wire [3:0]        clip_cnt;
 
@@ -84,7 +88,7 @@ module tb_peq_stereo;
     // DUT posedge; sample_out is updated by the enabled filter and selected by
     // the wrapper mux when this task returns.  `ch` is the real per-word
     // channel tag (0=left, 1=right).
-    task automatic push(input signed [15:0] x, input ch);
+    task automatic push(input signed [23:0] x, input ch);
         begin
             @(negedge clk);
             sample_in    = x;
@@ -110,7 +114,7 @@ module tb_peq_stereo;
 
     // Integer sample at digital frequency freq/FS_CH.
     task automatic tone(input integer i, input integer freq, input integer amp,
-                        output signed [15:0] x);
+                        output signed [23:0] x);
         real phase;
         begin
             phase = 2.0 * 3.141592653589793 * freq * i / FS_CH;
@@ -125,7 +129,7 @@ module tb_peq_stereo;
                            output integer peak0, output integer peak1);
         integer i;
         integer a;
-        reg signed [15:0] x;
+        reg signed [23:0] x;
         begin
             peak0 = 0;
             peak1 = 0;
@@ -162,9 +166,10 @@ module tb_peq_stereo;
         repeat (4) @(posedge clk);
 
         // ---- 1. 1 kHz, one channel: in the EQ band, other channel silent --
-        measure(1000, 8192, 0, p0, p1);
-        check_peak("1k band",    p0, 7294, 7746);
-        if (p1 > 1) begin
+        // amp 8192<<8 = 2097152; peaks: 16-bit band x 256.
+        measure(1000, 2097152, 0, p0, p1);
+        check_peak("1k band",    p0, 1867264, 1982976);
+        if (p1 > 256) begin
             $display("ERROR 1k isolation: silent channel peak %0d, expected 0", p1);
             errors = errors + 1;
         end else begin
@@ -172,18 +177,18 @@ module tb_peq_stereo;
         end
 
         // ---- 2. 2 kHz must be in the flat band, not the 1 kHz peak -------
-        measure(2000, 8192, 0, p0, p1);
-        check_peak("2k band", p0, 5345, 5675);
-        if (p1 > 1) begin
+        measure(2000, 2097152, 0, p0, p1);
+        check_peak("2k band", p0, 1368320, 1452800);
+        if (p1 > 256) begin
             $display("ERROR 2k isolation: silent channel peak %0d, expected 0", p1);
             errors = errors + 1;
         end
 
         // ---- 3. same tone on both channels: equal independent states -----
-        measure(1000, 8192, 1, p0, p1);
-        check_peak("both 1k ch0", p0, 7294, 7746);
-        check_peak("both 1k ch1", p1, 7294, 7746);
-        if ((p0 - p1 > 8) || (p1 - p0 > 8)) begin
+        measure(1000, 2097152, 1, p0, p1);
+        check_peak("both 1k ch0", p0, 1867264, 1982976);
+        check_peak("both 1k ch1", p1, 1867264, 1982976);
+        if ((p0 - p1 > 2048) || (p1 - p0 > 2048)) begin
             $display("ERROR both 1k: channel mismatch %0d vs %0d", p0, p1);
             errors = errors + 1;
         end
@@ -192,7 +197,7 @@ module tb_peq_stereo;
         // The board coefficients guarantee |y| <= 0.9924 * full scale for any
         // input, so even a full-scale 1 kHz tone (the worst realistic case;
         // the un-scaled filter reaches 1.41x here) must leave clip_cnt at 0.
-        measure(1000, 32767, 1, p0, p1);
+        measure(1000, 8388607, 1, p0, p1);
         if (clip_cnt != 0) begin
             $display("ERROR headroom: full-scale 1 kHz clipped %0d times", clip_cnt);
             errors = errors + 1;
@@ -206,7 +211,7 @@ module tb_peq_stereo;
         // scaled board instance must stay at 0.  This proves the 0 above is a
         // working counter reading zero, not a dead counter.
         do_reset;
-        repeat (200) push(16'sd32767, 1'b0);
+        repeat (200) push(24'sd8388607, 1'b0);
         if (nom_clip_cnt == 0) begin
             $display("ERROR nominal instance did not clip on DC overdrive");
             errors = errors + 1;

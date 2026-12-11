@@ -34,6 +34,7 @@
 // +3 dB EQ shape is preserved to within coefficient rounding.  Cost: the whole
 // response sits ~3.7 dB lower (1 kHz ends up at -0.74 dB vs the input).
 // 0.65 instead of 0.655 leaves a 251 LSB margin after Q8.15 rounding.
+// P3-2B: ports are 24-bit; the bound is scale-relative (|y| <= 0.9924 * 2^23).
 module peq_stereo #(
     parameter signed [23:0] B0 = 24'sh005432,  //  21554 = round( 33160 * 0.65)
     parameter signed [23:0] B1 = 24'shFF6010,  // -40944 = round(-62991 * 0.65)
@@ -46,8 +47,8 @@ module peq_stereo #(
     input  wire               sample_valid,  // one-cycle pulse per interleaved sample
     input  wire               sample_ch,     // real per-word channel: 0=left, 1=right
     input  wire               peq_bypass = 1'b0, // bypass filter; keep channel + sample_pop
-    input  wire signed [15:0] sample_in,
-    output wire signed [15:0] sample_out,
+    input  wire signed [23:0] sample_in,
+    output wire signed [23:0] sample_out,
     output reg                sample_ch_out, // channel of the word on sample_out
     output wire [3:0]         dbg_peq_clip,  // max saturation count across channels
     output wire               clip_ev        // one-cycle pulse: either channel clipped
@@ -61,8 +62,8 @@ module peq_stereo #(
 
 reg out_ch;          // channel whose filter output is selected
 
-wire signed [15:0] y_ch0;
-wire signed [15:0] y_ch1;
+wire signed [23:0] y_ch0;
+wire signed [23:0] y_ch1;
 wire [3:0]         clip_ch0;
 wire [3:0]         clip_ch1;
 

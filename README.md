@@ -144,7 +144,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | `tb_i2s_spdif_fifo.v` | **板級路徑整合 TB**（`make sim_board`）：獨立 BCLK 域灌 16-bit I2S，經 FIFO/PEQ/SPDIF；驗 L/R 路由、聲道順序、BMC 邊界、preamble、parity、V/U 與 underrun 接線 |
 | `tb_audio_passthrough.v` | **端到端音訊合約 TB**（`make sim_passthrough`）：X/Z 哨兵（critical 控制線不得為 unknown）、FIFO 讀指標必須前進、X/Y preamble 成對、decoded payload 不得為零、level 不得釘全滿。針對「合法但靜音 S/PDIF」bug class（2026-12-07） |
 | `tb_cdc_snapshot.v` | `cdc_snapshot` 單元 TB（`make sim_cdc`）：多 bit 來回不撕裂 |
-| `tb_p3_24bit_capture.v` | P3-2(A) 24-bit capture（`make sim_p3_2a`）：24-bit I2S → top-16 → PEQ → 輸出仍 16-bit + gain 224 |
+| `tb_p3_24bit_capture.v` | P3-2(B) 24-bit 進 PEQ（`make sim_p3_2a`）：24-bit I2S → 24-bit FIFO → 24-bit PEQ → PEQ 後截 16-bit → 輸出 16-bit + gain 224 |
 | `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
 | `tb_jitter_mon.v` | `jitter_mon` 的仿真 testbench |
 | `replay_tb.v` | 文字檔回放至板級音訊路徑並輸出 VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
@@ -242,9 +242,13 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 `CORE_CLK_DIV = 4`：core clk = MCLK/4 ≈ 5.6 MHz = 128 × Fs，符合 IP 需求。
 若 MCLK 不是 512 × Fs，修改 `rtl/top_i2s_spdif.v` 的 `CORE_CLK_DIV`（1 / 2 / 4）。
 
-24-bit capture（P3-2A，選配）：`i2s_spdif_fifo` 支援 `AUDIO_WIDTH=24`
-（top-16 進 PEQ，輸出仍 16-bit + gain 224；board 目前維持 16-bit，
-`make sim_p3_2a` 驗證）。**不是 24-bit 輸出**；需真 24-bit 來源才可開。
+24-bit 路徑（P3-2A → P3-2B，board 已啟用 `AUDIO_WIDTH=24`）：i2s_rx 擷取
+每 slot 前 24 bits，FIFO 以 25-bit word（`{ch, sample24}`）帶未截斷樣本，
+PEQ 全程 24-bit 運算；**PEQ 之後**才 round-to-nearest 取 16-bit 進
+`spdif_tx`（輸出仍 16-bit + gain 224）。16-bit 來源位元級相容（以
+`{data, 8'b0}` MSB-aligned 進 PEQ）。`make sim_p3_2a`（capture/FIFO/TX
+結構）、`make sim_peq`（24-bit biquad/立體聲）驗證。S/PDIF 輸出仍是
+16-bit payload；接收端 YM3623B 也只用 16 bits。
 
 > 曾有 `b1` / `d2` 對調的錯誤，導致 `lr_edge` 每週期成立、`SPDIF_OUT` 變成
 > 0x5555/0xAAAA 交替波形；現已修正。
@@ -538,9 +542,10 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
 - PEQ 係數固定在 44.1 kHz 設計點；餵 48 kHz 時中心頻率會變成
   `1 kHz × 48/44.1 ≈ 1.09 kHz`（P3-1，未做）。要支援其他取樣率需重算
   係數（可做係數 bank 或 Fs detect）。
-- 24-bit 路徑只有 capture（top-16 進 PEQ，輸出仍 16-bit；P3-2A）；
-  真 24-bit 輸出需加寬 PEQ（P3-2B，未做）。board 維持 `AUDIO_WIDTH=16`，
-  24-bit 需真 24-bit 來源。
+- 24-bit 路徑已做到「PEQ 前全程 24-bit、PEQ 後才截 16-bit」（P3-2B，
+  board `AUDIO_WIDTH=24`）；S/PDIF 輸出仍為 16-bit payload（接收端
+  YM3623B 只用 16 bits）。PEQ 係數固定 44.1 kHz（P3-1）與 24-bit 位寬
+  無關。
 - `CHANNEL_FROM_SAMPLE=1` 下，`spdif_tx` 的自由 `channel` 計數器只供舊版
   encoder crosscheck 的 `CHANNEL_FROM_SAMPLE=0` 參考模式使用。
 - 新 pinmap（K18/T18/R17/M17）已完成 FPGA 建置、SRAM/flash 載入及 JTAG
