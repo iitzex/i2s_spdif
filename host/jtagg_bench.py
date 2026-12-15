@@ -10,31 +10,19 @@ Modes:
     legacy : one USB packet per channel (read32 select+read), as shipped
     burst  : fabric auto-rotate (ER2 write 127 enables; every ER1 read
              returns the next channel), 3 ER1 reads per USB packet
-    stream : fabric auto-rotate + one continuous DR shift, 11 ER1 words per
-             USB packet (needs the streaming ER1 RTL)
-    pipe   : same, but 12 ER1 words per packet and the TAP stays in Shift-DR
-             between packets; two packets are queued before reading replies
-             (hides part of the USB round trip)
 
 Usage:
     python3 host/jtagg_bench.py --mode legacy --seconds 60
     python3 host/jtagg_bench.py --mode burst  --seconds 60
-    python3 host/jtagg_bench.py --mode stream --seconds 60
-    python3 host/jtagg_bench.py --mode pipe   --seconds 60
-    python3 host/jtagg_bench.py --mode ab-stream --seconds 60
-    python3 host/jtagg_bench.py --mode ab-pipe   --seconds 60
 """
 import argparse
 import sys
 import time
 
 from jtag_channels import CHANNEL_TAGS, decode
-from jtag_common import (DEFAULT_JTAG_KHZ, STREAM_WORDS_FULL, STREAM_WORDS_MAX,
-                         open_jtag, read32, read_stream, read_stream_pipe,
-                         stream_close)
+from jtag_common import DEFAULT_JTAG_KHZ, open_jtag, read32
 
 N_CH = 12
-DEPTH = 2   # pipe-mode USB packets queued before reading replies
 
 
 class Bucket:
@@ -78,8 +66,6 @@ def bench(e, mode, seconds, results):
     reads = 0
     errors = 0
     tears = 0
-    order_bad = 0
-    pos = 0
     last_clip = None
     clip_bad = 0
     mm8_bad = 0
@@ -92,11 +78,6 @@ def bench(e, mode, seconds, results):
                     if v is None:
                         raise RuntimeError("read32 ch%d -> None" % ch)
                     vals.append(v)
-            elif mode == "stream":
-                vals, e = read_stream(e, STREAM_WORDS_MAX)
-            elif mode == "pipe":
-                vals, e = read_stream_pipe(e, STREAM_WORDS_FULL,
-                                           depth=DEPTH)
             else:
                 vals, e = read32_burst(e, N_CH)
         except Exception as exc:
@@ -106,18 +87,10 @@ def bench(e, mode, seconds, results):
             continue
         for v in vals:
             reads += 1
-            ch = decode_tag_only(v) if v is not None else None
-            if mode == "pipe":
-                # 12-word bodies are exactly one sweep, so every position is
-                # known: any offset means a packet was lost or the RTL lost
-                # the channel lock.
-                exp = pos % N_CH
-                pos += 1
-                if not (exp == 10 and ch is None) and ch != exp:
-                    order_bad += 1
             if v is None:
                 tears += 1
                 continue
+            ch = decode_tag_only(v)
             bucket.feed(ch)
             d = decode(ch, v) if ch is not None else None
             if d is None:
@@ -132,18 +105,14 @@ def bench(e, mode, seconds, results):
                 last_clip = c
             if ch == 8 and d["min"] > d["max"]:
                 mm8_bad += 1
-    if mode == "pipe":
-        stream_close(e)
     elapsed = time.monotonic() - t0
     results[mode] = {
         "sweeps": bucket.sweeps,
         "sweep_rate": bucket.sweeps / elapsed,
         "reads": reads,
         "read_rate": reads / elapsed,
-        "scan_rate": reads / N_CH / elapsed,
         "tears": tears,
         "errors": errors,
-        "order_bad": order_bad,
         "clip_bad": clip_bad,
         "mm8_bad": mm8_bad,
         "elapsed": elapsed,
@@ -151,21 +120,15 @@ def bench(e, mode, seconds, results):
 
 
 def main():
-    global read32_burst, recover, DEPTH
+    global read32_burst, recover
     from jtag_common import recover  # noqa: F401
 
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mode",
-                    choices=("legacy", "burst", "stream", "pipe", "ab",
-                             "ab-stream", "ab-pipe"),
+    ap.add_argument("--mode", choices=("legacy", "burst", "ab"),
                     default="legacy")
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--khz", type=int, default=DEFAULT_JTAG_KHZ)
-    ap.add_argument("--depth", type=int, choices=(1, 2), default=2,
-                    help="pipe mode: USB packets queued before reading (2 "
-                         "hides part of the round trip; 1 = plain stream)")
     args = ap.parse_args()
-    DEPTH = args.depth
 
     if args.mode in ("burst", "ab"):
         try:
@@ -178,9 +141,7 @@ def main():
             args.mode = "legacy"
 
     results = {}
-    if args.mode in ("ab", "ab-stream", "ab-pipe"):
-        other = {"ab": "burst", "ab-stream": "stream",
-                 "ab-pipe": "pipe"}[args.mode]
+    if args.mode == "ab":
         e = open_jtag(khz=args.khz)
         bench(e, "legacy", args.seconds, results)
         # reopen so both modes start from a fresh TAP/USB state
@@ -189,7 +150,7 @@ def main():
         except Exception:
             pass
         e = open_jtag(khz=args.khz)
-        bench(e, other, args.seconds, results)
+        bench(e, "burst", args.seconds, results)
         e.close()
     else:
         e = open_jtag(khz=args.khz)
@@ -197,19 +158,15 @@ def main():
         e.close()
 
     for mode, r in results.items():
-        print("[%s] scans=%.1f/s (%.0f reads/s) reads=%d tears=%d "
-              "errors=%d order_bad=%d clip_bad=%d mm8_bad=%d elapsed=%.0fs"
-              % (mode, r["scan_rate"], r["read_rate"], r["reads"],
-                 r["tears"], r["errors"], r["order_bad"], r["clip_bad"],
+        print("[%s] sweeps=%d (%.1f/s) reads=%d (%.1f/s) tears=%d "
+              "errors=%d clip_bad=%d mm8_bad=%d elapsed=%.0fs"
+              % (mode, r["sweeps"], r["sweep_rate"], r["reads"],
+                 r["read_rate"], r["tears"], r["errors"], r["clip_bad"],
                  r["mm8_bad"], r["elapsed"]))
-    if "legacy" in results:
-        base_scan = results["legacy"]["scan_rate"]
-        for mode, r in results.items():
-            if mode == "legacy":
-                continue
-            x = r["scan_rate"] / base_scan if base_scan else 0.0
-            print("%s vs legacy: %.2fx full 12-ch scans (%.0f vs %.0f scans/s)"
-                  % (mode, x, r["scan_rate"], base_scan))
+    if "legacy" in results and "burst" in results:
+        speedup = results["burst"]["sweep_rate"] / \
+            results["legacy"]["sweep_rate"]
+        print("sweep speedup: %.2fx" % speedup)
     return 0
 
 

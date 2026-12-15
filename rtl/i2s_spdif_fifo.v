@@ -1,8 +1,5 @@
 `default_nettype none
-// Independent-clock I2S -> async BRAM FIFO -> 24-bit parametric EQ -> 16-bit -> S/PDIF.
-// P3-2B: FIFO words are 24-bit MSB-aligned samples; the 24->16-bit truncation
-// is applied only after the PEQ (sample_tx16), so the filter runs at full
-// 24-bit precision.  spdif_tx stays 16-bit with VOLUME_GAIN_Q8.
+// Independent-clock I2S -> async BRAM FIFO -> parametric EQ -> S/PDIF.
 // Output subframe rate is core_clk/64 (= 2*Fs, L and R interleave).
 // Source Fs and output Fs must match
 // on average for FIFO level not to drift; this is not sample-rate conversion.
@@ -11,6 +8,8 @@
 // filters each channel, fifo_read_ctrl gates the start, and spdif_tx encodes.
 // The diagnostic counters live in i2s_input_mon (bclk) and fifo_read_ctrl
 // (core_clk) so both stay in a single clock domain.
+`timescale 1ns / 1ps
+
 module i2s_spdif_fifo #(
     parameter AUDIO_WIDTH = 16,
     parameter I2S_DELAY   = 1,
@@ -27,8 +26,8 @@ module i2s_spdif_fifo #(
     input  wire lrck,
     input  wire i2s_data,
     // staged debug bypass; not full FIFO removal, not CDC bypass
-    input  wire fifo_bypass = 1'b0,
-    input  wire peq_bypass = 1'b0,
+    input  wire fifo_bypass,
+    input  wire peq_bypass,
     output wire spdif_out,
     output wire fifo_full,
     output wire fifo_empty,
@@ -45,13 +44,17 @@ module i2s_spdif_fifo #(
     output wire [FIFO_ADDR_W:0] dbg_fifo_level,
     output wire [FIFO_ADDR_W:0] dbg_fifo_min,
     output wire [FIFO_ADDR_W:0] dbg_fifo_max,
+    // ILA sample interface from spdif_tx (core_clk), for ecp5_jtagg_ila
+    output wire ila_sample_valid,
+    output wire [31:0] ila_sample_data,
+    output wire ila_trigger,
     output wire led_n
 );
 
     // BCLK-domain reset for independent input clock.
-    /* verilator lint_off PROCASSINIT */
+    
     reg [7:0] wpor = 8'd0;   // POR counter: no reset branch, init IS the reset
-    /* verilator lint_on PROCASSINIT */
+    
     always @(posedge bclk) begin
         if (!(&wpor))
             wpor <= wpor + 8'd1;
@@ -75,36 +78,26 @@ module i2s_spdif_fifo #(
         .wr_channel(wr_channel)
     );
 
-    // FIFO carries the real per-word channel alongside the 24-bit MSB-aligned
-    // sample: 25-bit {wr_channel, sample24}.  i2s_rx already produces
-    // wr_channel (0=left, 1=right); it is no longer discarded, so channel is
-    // not inferred from strobe parity.
-    //
-    // P3-2B: the PEQ always runs 24-bit.  A 16-bit capture is MSB-aligned
-    // into 24 bits ({data, 8'b0}), so for 16-bit sources the low padding bits
-    // are zeros and the 16->24 alignment is lossless; the 24->16 truncation
-    // happens only AFTER the PEQ (see sample_tx16 below). Board depth is
-    // 2048x25 (three ECP5 DP16KD blocks).
-    wire [23:0] sample24 =
-        (AUDIO_WIDTH == 24) ? wr_data[23:0] : {wr_data[15:0], 8'b0};
-    // monitor view (peak/clip/jump stats): top-16 of the captured sample,
-    // identical semantics to the pre-P3-2B 16-bit path.
-    wire [15:0] fifo_wr16 = sample24[23:8];
-    wire [24:0] fifo_rd_data;
+    // FIFO carries the real per-word channel alongside the sample: 17-bit
+    // {wr_channel, sample16}.  i2s_rx already produces wr_channel (0=left,
+    // 1=right); it is no longer discarded, so channel is not inferred from
+    // strobe parity. Board depth is 2048x17 (two ECP5 DP16KD blocks).
+    wire [16:0] fifo_rd_data;
     wire sample_pop;
-    wire [23:0] fifo_rd24 = fifo_rd_data[23:0];
-    wire        fifo_rd_ch = fifo_rd_data[24];
+    wire [15:0] fifo_wr16 = (AUDIO_WIDTH == 16) ? wr_data[15:0] : wr_data[AUDIO_WIDTH-1:AUDIO_WIDTH-16];
+    wire [15:0] fifo_rd16 = fifo_rd_data[15:0];
+    wire        fifo_rd_ch = fifo_rd_data[16];
     wire [FIFO_ADDR_W:0] fifo_rd_level;
 
 
     fifo_async #(
-        .WIDTH(25),
+        .WIDTH(17),
         .ADDR_W(FIFO_ADDR_W)
     ) u_fifo (
         .wclk(bclk),
         .wrst_n(wrst_n),
         .wr_en(wr_en && !fifo_full),
-        .wr_data({wr_channel, sample24}),
+        .wr_data({wr_channel, fifo_wr16}),
         .full(fifo_full),
         .rclk(core_clk),
         .rrst_n(core_reset_n),
@@ -158,7 +151,7 @@ module i2s_spdif_fifo #(
     // (the +3 dB point moves to 2 kHz), so use one state per channel.  The
     // output is registered and stable for the whole subframe slot that
     // spdif_tx latches at start_tx.
-    wire signed [23:0] sample_peq_out;
+    wire signed [15:0] sample_peq_out;
     wire               sample_peq_ch;
     wire [3:0]         peq_clip;
     wire               peq_clip_ev;
@@ -169,34 +162,18 @@ module i2s_spdif_fifo #(
         .sample_valid(sample_pop),
         .sample_ch(fifo_rd_ch),
         .peq_bypass(peq_bypass || (PEQ_BYPASS != 0)),
-        .sample_in(fifo_rd24),
+        .sample_in(fifo_rd16),
         .sample_out(sample_peq_out),
         .sample_ch_out(sample_peq_ch),
         .dbg_peq_clip(peq_clip),
         .clip_ev(peq_clip_ev)
     );
 
-    // 24 -> 16 bit AFTER the PEQ (P3-2B): round-to-nearest with saturation.
-    // The 25-bit intermediate absorbs the +128 rounding add at +full scale,
-    // so the wrap seen at 24-bit overflow cannot happen.  This keeps the
-    // PEQ's EF DC accuracy (a plain truncation would add a -0.5 LSB bias).
-    wire signed [24:0] peq_round = $signed({sample_peq_out[23], sample_peq_out}) + 25'sd128;
-    // post-shift range is [-32768, 32768]; the explicit [16:0] select makes
-    // the high-bit drop an intentional, width-matched truncation.
-    /* verilator lint_off UNUSEDSIGNAL */
-    wire signed [24:0] peq_shift_wide = peq_round >>> 8;
-    /* verilator lint_on UNUSEDSIGNAL */
-    wire signed [16:0] peq_shift = peq_shift_wide[16:0];
-    wire signed [15:0] sample_tx16 =
-        (peq_shift > 17'sd32767)  ? 16'sd32767 :
-        (peq_shift < -17'sd32768) ? -16'sd32768 :
-                                    peq_shift[15:0];
-
     // Free-running PEQ clip-event counter (JTAG ch11). Unlike the 4-bit
     // saturating dbg_peq_clip, this keeps counting past 15 events.
-    /* verilator lint_off PROCASSINIT */
+    
     reg [23:0] peq_clip_cnt = 24'd0;
-    /* verilator lint_on PROCASSINIT */
+    
     always @(posedge core_clk) begin
         if (core_reset_n && peq_clip_ev)
             peq_clip_cnt <= peq_clip_cnt + 24'd1;
@@ -241,14 +218,17 @@ module i2s_spdif_fifo #(
         .clk(core_clk),
         .reset_n(core_reset_n),
         .sample_valid(fifo_ready),
-        .sample_in(sample_tx16),
+        .sample_in(sample_peq_out),
         .sample_ch(sample_peq_ch),
         .sample_pop(sample_pop),
         .spdif_out(spdif_out),
 
         .underrun(tx_underrun),
         .dbg_out_clip(dbg_out_clip),
-        .dbg_packed_sample(dbg_packed_sample)
+        .dbg_packed_sample(dbg_packed_sample),
+        .ila_sample_valid(ila_sample_valid),
+        .ila_sample_data(ila_sample_data),
+        .ila_trigger(ila_trigger)
     );
 
     // Keep each diagnostic bus in a single clock domain; spdif_debug syncs

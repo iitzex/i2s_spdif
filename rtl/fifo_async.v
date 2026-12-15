@@ -2,6 +2,8 @@
 // Async FIFO for independent-clock audio buffering.
 // Board configuration: WIDTH=17, ADDR_W=11 (2048 audio words).
 // Single synchronous read port so ECP5 DP16KD can be inferred.
+`timescale 1ns / 1ps
+
 module fifo_async #(
     parameter WIDTH  = 16,
     parameter ADDR_W = 10

@@ -45,27 +45,27 @@ module top_i2s_spdif #(
     assign DIN_P  = DATA;   // data  pass-through
 
     // ---- core clock: MCLK / CORE_CLK_DIV -> 128*Fs ------------------------
-    /* verilator lint_off PROCASSINIT */
+    
     reg [1:0] div_cnt = 2'd0;   // POR counters: init IS the reset (no rst branch)
-    /* verilator lint_on PROCASSINIT */
+    
     always @(posedge MCLK)
         div_cnt <= div_cnt + 2'd1;
     wire core_clk = (CORE_CLK_DIV == 1) ? MCLK :
                     (CORE_CLK_DIV == 2) ? div_cnt[0] : div_cnt[1];
 
     // ---- power-on resets: one per clock domain -----------------------------
-    /* verilator lint_off PROCASSINIT */
+    
     reg [7:0] por = 8'd0;       // POR counter: init IS the reset
-    /* verilator lint_on PROCASSINIT */
+    
     always @(posedge core_clk) begin
         if (!(&por))
             por <= por + 8'd1;
     end
     wire reset_n = &por;        // core_clk domain (audio path)
 
-    /* verilator lint_off PROCASSINIT */
+    
     reg [7:0] por_e2 = 8'd0;    // POR counter: init IS the reset
-    /* verilator lint_on PROCASSINIT */
+    
     always @(posedge MCLK) begin
         if (!(&por_e2))
             por_e2 <= por_e2 + 8'd1;
@@ -94,7 +94,7 @@ module top_i2s_spdif #(
     wire [FIFO_ADDR_W:0] dbg_fifo_max;
 
     i2s_spdif_fifo #(
-        .AUDIO_WIDTH(24),   // P3-2A: capture 24 bits/slot; top-16 feeds PEQ/TX (16-bit out)
+        .AUDIO_WIDTH(16),   // external I2S source is 16-bit
         .I2S_DELAY(1),      // standard I2S: MSB one BCLK after LRCK edge
         .FIFO_ADDR_W(FIFO_ADDR_W),   // 2048-sample async FIFO
         .VOLUME_GAIN_Q8(240), // 240/256=0.9375; zero-clip bound: 0.65*1.527*0.9375=0.930
@@ -125,6 +125,9 @@ module top_i2s_spdif #(
         .dbg_fifo_level(dbg_fifo_level),
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
+        .ila_sample_valid(ila_sample_valid),
+        .ila_sample_data(ila_sample_data),
+        .ila_trigger(ila_trigger),
         .led_n(led_n)
     );
 
@@ -133,9 +136,9 @@ module top_i2s_spdif #(
     // encoded sequence. syn_useioff is only a hint: the build log must confirm
     // that nextpnr really packed it into IOLOGIC.
     (* syn_useioff = 1 *)
-    /* verilator lint_off PROCASSINIT */
+    
     reg spdif_out_ioff = 1'b0;        // keeps SPDIF_OUT low through POR; no rst branch
-    /* verilator lint_on PROCASSINIT */
+    
     always @(posedge core_clk)
         spdif_out_ioff <= spdif_out;
 
@@ -146,6 +149,9 @@ module top_i2s_spdif #(
     // feed fabric logic, or nextpnr fails to pack spdif_out_ioff into IOLOGIC.
     wire [12*32-1:0] dbg_probes;   // spdif_debug produces 12 channels; all
                                    // reachable via JTAGG ER2 (7-bit index)
+    wire        ila_sample_valid;
+    wire [31:0] ila_sample_data;
+    wire        ila_trigger;
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
@@ -165,8 +171,24 @@ module top_i2s_spdif #(
         .probes(dbg_probes)
     );
 
-    jtag_debug #(.CHANNELS(12)) u_jtag_debug (
-        .probes(dbg_probes)
+    // ecp5-JTAGG: single JTAGG instance, 12 probe channels plus
+    // ILA_STATUS (ch12) / ILA_DATA burst (ch13) / ILA_STATUS2 (ch14).
+    // BRAM ILA captures {flags, sf_data_tx} per subframe, trigger=underrun.
+    /* verilator lint_off PINCONNECTEMPTY */
+    ecp5_jtagg_ila #(
+        .CHANNELS(12), .DEPTH(512), .POST_LEN(128), .PRE_MIN(128)
+    ) u_jtagg_ila (
+        .probes(dbg_probes),
+        .clk(core_clk),
+        .reset_n(reset_n),
+        .arm(1'b0),
+        .capture_en(1'b1),
+        .sample_valid(ila_sample_valid),
+        .sample_data(ila_sample_data),
+        .trigger(ila_trigger),
+        .ila_triggered(),
+        .ila_frozen()
     );
+    /* verilator lint_on PINCONNECTEMPTY */
 
 endmodule

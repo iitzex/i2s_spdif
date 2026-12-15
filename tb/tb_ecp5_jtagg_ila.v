@@ -1,0 +1,142 @@
+// tb_ecp5_jtagg_ila: integration test. Captures a window in the BRAM ILA,
+// then reads it back over the JTAGG ER1/ER2 protocol: ILA_STATUS (rewind),
+// one long ER1 scan on ILA_DATA (burst), ILA_STATUS2 (trig_offset).
+`timescale 1ns / 1ps
+
+module tb_ecp5_jtagg_ila;
+    // Sample clock domain
+    reg clk = 1'b0;
+    always #5 clk = ~clk;
+    reg        reset_n = 1'b0;
+    reg        sample_valid = 1'b0;
+    reg [31:0] sample_data = 32'd0;
+    reg        trigger = 1'b0;
+    wire       ila_triggered, ila_frozen;
+
+    wire [63:0] probes = {32'hBEEF_0001, 32'hCAFE_0000};
+
+    ecp5_jtagg_ila #(.CHANNELS(2), .DEPTH(16), .POST_LEN(4), .PRE_MIN(4)) dut (
+        .probes(probes), .clk(clk), .reset_n(reset_n), .arm(1'b0),
+        .capture_en(1'b1), .sample_valid(sample_valid),
+        .sample_data(sample_data), .trigger(trigger),
+        .ila_triggered(ila_triggered), .ila_frozen(ila_frozen)
+    );
+
+`define JTAG_DUT dut.u_debug
+`include "jtag_tap_model.vh"
+
+    task push(input [31:0] v);
+        begin
+            @(negedge clk); sample_data = v; sample_valid = 1'b1;
+            @(negedge clk); sample_valid = 1'b0;
+        end
+    endtask
+
+    task select_ch(input [7:0] ch);
+        begin
+            ir_load(IR_ER2);
+            dr_write8(8'h80 | ch);
+            ir_load(IR_ER1);
+        end
+    endtask
+
+    // One long ER1 scan of nwords*32 bits; check each word.
+    task dr_burst_check(input integer base, input integer nwords);
+        integer w, k;
+        reg [31:0] v;
+        begin
+            tck(1'b1, 1'b0);  // RTI -> Select-DR
+            tck(1'b0, 1'b0);  // Select-DR -> Capture-DR
+            tck(1'b0, 1'b0);  // capture edge
+            for (w = 0; w < nwords; w = w + 1) begin
+                v[0] = `JTAG_DUT.jtto1;
+                for (k = 1; k < 32; k = k + 1) begin
+                    tck((w == nwords-1) && (k == 31), 1'b0);
+                    v[k] = `JTAG_DUT.jtto1;
+                end
+                expect32(v, (base + w), "burst word");
+                if (w != nwords-1) tck(1'b0, 1'b0);  // first bit of next word
+            end
+            tck(1'b1, 1'b0);  // Update-DR
+            tck(1'b0, 1'b0);  // -> Run-Test/Idle
+        end
+    endtask
+
+    reg [31:0] v32;
+    integer i;
+
+    initial begin
+        // ---- capture: 4 pre (100..103), trigger, 4 post (104..107) --------
+        repeat (4) @(posedge clk);
+        reset_n = 1'b1;
+        for (i = 100; i < 104; i = i + 1) push(i[31:0]);
+        @(negedge clk); trigger = 1'b1;
+        @(negedge clk); trigger = 1'b0;
+        for (i = 104; i < 108; i = i + 1) push(i[31:0]);
+        repeat (2) @(posedge clk);
+        if (!ila_frozen) begin
+            errors = errors + 1;
+            $display("FAIL ILA not frozen after post window");
+        end
+
+        // ---- JTAG readout --------------------------------------------------
+        tap_reset();
+        #(2 * HALF);
+
+        select_ch(8'd0);
+        dr_read32(v32);
+        expect32(v32, 32'hCAFE_0000, "user probe ch0");
+
+        select_ch(8'd2);                       // ILA_STATUS
+        dr_read32(v32);
+        expect32(v32, {8'hA6, 1'b1, 1'b1, 6'd0, 16'd8}, "ILA_STATUS frozen len=8");
+
+        select_ch(8'd4);                       // ILA_STATUS2
+        dr_read32(v32);
+        expect32(v32, {8'hA7, 16'd4, 8'd0}, "ILA_STATUS2 trig_offset=4");
+
+        select_ch(8'd2);                       // status again: rewind
+        dr_read32(v32);
+        select_ch(8'd3);                       // ILA_DATA burst
+        dr_burst_check(100, 8);
+
+        // burst completion auto re-arms: capture a second window
+        repeat (8) @(posedge clk);            // rearm toggle syncs to clk
+        for (i = 200; i < 204; i = i + 1) push(i[31:0]);
+        @(negedge clk); trigger = 1'b1;
+        @(negedge clk); trigger = 1'b0;
+        for (i = 204; i < 208; i = i + 1) push(i[31:0]);
+        repeat (2) @(posedge clk);
+        if (!ila_frozen) begin
+            errors = errors + 1;
+            $display("FAIL ILA not frozen after auto re-arm capture");
+        end
+        select_ch(8'd2);
+        dr_read32(v32);
+        expect32(v32, {8'hA6, 1'b1, 1'b1, 6'd0, 16'd8},
+                 "ILA_STATUS after auto re-arm");
+        select_ch(8'd3);
+        dr_burst_check(200, 8);
+
+        // auto-rotate sweeps user channels only (2), never the ILA channels
+        ir_load(IR_ER2);
+        dr_write8(8'hFF);                       // auto on, restart at ch0
+        ir_load(IR_ER1);
+        dr_read32(v32);
+        expect32(v32, 32'hCAFE_0000, "auto ch0");
+        dr_read32(v32);
+        expect32(v32, 32'hBEEF_0001, "auto ch1");
+        dr_read32(v32);
+        expect32(v32, 32'hCAFE_0000, "auto wraps to ch0, skips ILA");
+
+        if (errors == 0) $display("RESULT: PASS ecp5_jtagg_ila");
+        else             $display("RESULT: FAIL ecp5_jtagg_ila (%d)", errors);
+        $finish;
+    end
+
+    initial begin
+        #5000000;
+        $display("RESULT: FAIL ecp5_jtagg_ila (timeout)");
+        $finish;
+    end
+endmodule
