@@ -19,7 +19,11 @@ module i2s_spdif_fifo #(
     parameter FIFO_PREFILL_WORDS = 32,
     parameter FIFO_UNDERFILL_WORDS = 8,
     parameter FIFO_BYPASS = 0,
-    parameter PEQ_BYPASS = 0
+    parameter PEQ_BYPASS = 0,
+    // MEASURE builds only: replace the I2S sample stream at the PEQ input
+    // with the auto-sweeping test tone (dds_sweep).  Normal builds leave
+    // this 0 -- the DDS logic is inside a generate block and folds away.
+    parameter TEST_TONE = 0
 )(
     input  wire core_clk,
     input  wire core_reset_n,
@@ -41,6 +45,7 @@ module i2s_spdif_fifo #(
     output wire [3:0]  dbg_peq_clip,      // core_clk: PEQ saturation count (max ch)
     output wire [23:0] dbg_peq_clip_cnt,  // core_clk: free-running PEQ clip events
     output wire [21:0] dbg_fs,            // clk25 domain: {detected, bank, period[19:0]}
+    output wire [31:0] dbg_tone,          // core_clk: {2'b00, freq_idx[5:0], peak[23:0]}
     // bclk: {tag, gap_sat, gap_max}; did the source stop feeding words?
     output wire [31:0] dbg_gap,
     // P2-2 FIFO level telemetry (core_clk)
@@ -187,6 +192,73 @@ module i2s_spdif_fifo #(
         .led_n(led_n)
     );
 
+    // PEQ output (declared BEFORE g_tone: the peak detector inside g_tone
+    // references it, and generate-scope forward references bind wrongly).
+    wire signed [23:0] sample_peq_out;
+    wire               sample_peq_ch;
+
+    // ---- PEQ input mux (MEASURE builds): test tone replaces I2S stream ----
+    // The tone sweeps 100 Hz..12 kHz; peak/freq_idx go out on dbg_tone.  In
+    // normal builds TEST_TONE=0 folds this away entirely.
+    wire signed [23:0] peq_sample_in;
+    generate
+        if (TEST_TONE != 0) begin : g_tone
+            wire signed [23:0] dds_sample;
+            wire [5:0]  dds_idx;
+            wire        dds_tick;
+            dds_sweep u_dds (
+                .clk(core_clk),
+                .reset_n(core_reset_n),
+                .sample_valid(sample_pop),
+                .bank(bank_sync),
+                .sample_out(dds_sample),
+                .done_idx(dds_idx),
+                .window_tick(dds_tick)
+            );
+            assign peq_sample_in = dds_sample;
+
+            // Peak detector on the PEQ OUTPUT (not the DDS output -- that
+            // would just report the constant input amplitude).  One 24-bit
+            // window per frequency; the first TONE_SETTLE samples after each
+            // window_tick are skipped (biquad transient at the step
+            // boundary).  (done_idx, peak_pub) is a completed pair, stable
+            // for a whole window -- unambiguous for a slow JTAG reader.
+            localparam integer TONE_SETTLE = 256;
+            reg [23:0] peak_acc, peak_pub;
+            reg [10:0] settle_cnt;
+            wire signed [23:0] peq_mag = sample_peq_out[23] ? -sample_peq_out
+                                                            : sample_peq_out;
+            wire [23:0] acc_next = (peq_mag > peak_acc) ? peq_mag : peak_acc;
+            // NOTE: window_tick pulses one cycle AFTER the window's final
+            // sample_pop (it is registered in dds_sweep), and sample_pop is a
+            // 1-cycle strobe -- so the tick cycle itself has sample_pop=0 and
+            // the tick MUST be handled outside the sample_pop branch.
+            always @(posedge core_clk) begin
+                if (!core_reset_n) begin
+                    peak_acc   <= 24'd0;
+                    peak_pub   <= 24'd0;
+                    settle_cnt <= 11'd0;
+                end else if (dds_tick) begin
+                    // sample_peq_out still holds the window's final output
+                    peak_pub   <= acc_next;
+                    peak_acc   <= 24'd0;
+                    settle_cnt <= 11'd0;
+                end else if (sample_pop) begin
+                    if (settle_cnt >= TONE_SETTLE)
+                        peak_acc <= acc_next;
+                    if (settle_cnt <= TONE_SETTLE)
+                        settle_cnt <= settle_cnt + 11'd1;
+                end
+            end
+            // after each tick, (dds_idx, peak_pub) is the completed window's
+            // pair and stays stable for the whole next window
+            assign dbg_tone = {2'b00, dds_idx, peak_pub};
+        end else begin : g_no_tone
+            assign peq_sample_in = fifo_rd24;
+            assign dbg_tone = 32'd0;
+        end
+    endgenerate
+
     // ---- parametric EQ between the async FIFO and the S/PDIF encoder ------
     // sample_pop fires once per subframe, so the FIFO stream is interleaved
     // stereo: each channel is 44.1 kHz, but the strobe is 88.2 kHz.  A single
@@ -194,8 +266,6 @@ module i2s_spdif_fifo #(
     // (the +3 dB point moves to 2 kHz), so use one state per channel.  The
     // output is registered and stable for the whole subframe slot that
     // spdif_tx latches at start_tx.
-    wire signed [23:0] sample_peq_out;
-    wire               sample_peq_ch;
     wire [3:0]         peq_clip;
     wire               peq_clip_ev;
 
@@ -206,7 +276,7 @@ module i2s_spdif_fifo #(
         .sample_ch(fifo_rd_ch),
         .peq_bypass(peq_bypass || (PEQ_BYPASS != 0)),
         .bank(bank_sync),
-        .sample_in(fifo_rd24),
+        .sample_in(peq_sample_in),
         .sample_out(sample_peq_out),
         .sample_ch_out(sample_peq_ch),
         .dbg_peq_clip(peq_clip),

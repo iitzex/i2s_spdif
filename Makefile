@@ -40,7 +40,7 @@ TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
 BOARD_SRC = rtl/spdif_tx.v rtl/datapath_ila.v rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_input_mon.v \
-	rtl/i2s_activity_led.v \
+	rtl/i2s_activity_led.v rtl/dds_sweep.v \
 	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
 	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v \
 	rtl/ref_stability_mon.v
@@ -208,6 +208,8 @@ lint:
 	verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) || true
 	@verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) 2>&1 | grep -c '%Warning' | xargs -I{} echo "lint warnings: {}"
 
+test: lint sim sim_ila sim_peq sim_clkmon sim_jitter sim_fs sim_dds
+
 # ---- P3-2 (A) 24-bit capture -> top16 + PEQ + out16 + gain224 --------------
 P32_TB  = tb/tb_p3_24bit_capture.v
 P32_BIN = tb_p3_24bit_capture
@@ -229,6 +231,16 @@ sim_fs: $(BUILD)/$(FS_BIN)
 
 $(BUILD)/$(FS_BIN): $(FS_TB) rtl/fs_detect.v | $(BUILD)
 	$(IVERILOG) -g2012 -o $@ $^
+
+# ---- test-tone sweep DDS (MEASURE builds, peq_response.py) ----------------
+DDS_TB  = tb/tb_dds_sweep.v
+DDS_BIN = tb_dds_sweep
+
+sim_dds: $(BUILD)/$(DDS_BIN)
+	$(VVP) $(BUILD)/$(DDS_BIN)
+
+$(BUILD)/$(DDS_BIN): $(DDS_TB) rtl/dds_sweep.v rtl/dds_lut_1024x16.hex | $(BUILD)
+	$(IVERILOG) -g2012 -o $@ $(DDS_TB) rtl/dds_sweep.v
 
 # ---- P2-1 CDC snapshot self-check ------------------------------------------
 CDC_TB  = tb/tb_cdc_snapshot.v
@@ -280,10 +292,18 @@ synth: synth-board
 
 # ---- Board bitstream --------------------------------------------------------
 
+# MEASURE=1: replace the I2S stream at the PEQ input with the auto-sweeping
+# test tone (dds_sweep) and expose freq_idx/peak on JTAG ch13 -- for
+# host/peq_response.py frequency-response measurement.  Flash it, measure,
+# then flash the normal build back.
+MEASURE  ?= 0
+# chparam must come AFTER read_verilog (the module must exist to be parameterized)
+YOSYS_PRE = $(if $(filter 1,$(MEASURE)),; chparam -set TEST_TONE 1 $(TOP),)
+
 synth-board: $(JSON)
 
 $(JSON): $(BOARD_SRC) | $(BUILD)
-	$(YOSYS) -p "read_verilog $(BOARD_SRC); synth_ecp5 -top $(TOP) -json $@"
+	$(YOSYS) -p "read_verilog $(BOARD_SRC)$(YOSYS_PRE); synth_ecp5 -top $(TOP) -json $@"
 
 pnr: $(CFG)
 

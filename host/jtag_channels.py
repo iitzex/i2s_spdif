@@ -42,7 +42,7 @@ SIGNATURES = {
     12: (0xF7, 24),   # Fs detection (P3-1): {detected, bank, period}.
                       # ref_stability_mon (0xF5/0xF6) is not in this build;
                       # if it returns it must take other indices.
-    13: (0xF6, 24),   # ref_stability_mon only
+    13: (0xF8, 24),   # test-tone sweep (MEASURE builds): {freq_idx, peak[23:8]}
 }
 
 
@@ -136,7 +136,11 @@ def decode_ch12(v):
 
 
 def decode_ch13(v):
-    return {"raw": v, "gates": (v >> 16) & 0xFF, "spread": v & 0xFFFF}
+    # {F8, freq_idx[5:0], 2'b00, peak[23:8]} -- MEASURE builds only; in normal
+    # builds the F8 signature never matches and the channel reads as absent.
+    # freq_idx sits at bits [23:18], right after the signature byte.
+    return {"raw": v, "freq_idx": (v >> 18) & 0x3F,
+            "peak24": ((v & 0xFFFF) << 8) | 0x80}
 
 
 def decode_ch14(v):

@@ -20,7 +20,11 @@
 `timescale 1ns / 1ps
 
 module top_i2s_spdif #(
-    parameter CORE_CLK_DIV = 4      // MCLK/Fs: 1=128, 2=256, 4=512
+    parameter CORE_CLK_DIV = 4,     // MCLK/Fs: 1=128, 2=256, 4=512
+    // MEASURE builds: `make build MEASURE=1` sets TEST_TONE=1 (yosys chparam)
+    // and replaces the I2S stream at the PEQ input with the auto-sweeping
+    // test tone.  Normal builds: 0, DDS logic folds away.
+    parameter TEST_TONE = 0
 ) (
     input  wire MCLK,  // external MCLK  (22.4 MHz)
     input  wire BCLK,  // external bclk  (2.9 MHz)
@@ -104,7 +108,8 @@ module top_i2s_spdif #(
         // FIFO; with sticky prefill the level then never recovers (balanced
         // rates) and the pipeline runs with a 1-word buffer (zero jitter
         // margin, rd_und clicks).  Disarm below 512, re-arm at 1024.
-        .FIFO_UNDERFILL_WORDS(512)
+        .FIFO_UNDERFILL_WORDS(512),
+        .TEST_TONE(TEST_TONE)
     ) u_spdif_fifo (
         .core_clk(core_clk),
         .core_reset_n(reset_n),
@@ -132,6 +137,7 @@ module top_i2s_spdif #(
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
         .dbg_fs(dbg_fs),
+        .dbg_tone(dbg_tone),
         .led_n(led_n)
     );
 
@@ -151,9 +157,10 @@ module top_i2s_spdif #(
     // ---- observation + JTAG debug -----------------------------------------
     // spdif_debug observes the net BEFORE the IOFF: an IOFF Q may not also
     // feed fabric logic, or nextpnr fails to pack spdif_out_ioff into IOLOGIC.
-    wire [13*32-1:0] dbg_probes;   // spdif_debug produces 13 channels; all
+    wire [14*32-1:0] dbg_probes;   // spdif_debug produces 14 channels; all
                                    // reachable via JTAGG ER2 (7-bit index)
     wire [21:0] dbg_fs;            // clk25 domain: {detected, bank, period}
+    wire [31:0] dbg_tone;          // core_clk: {2'b00, freq_idx, peak[23:0]}
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
@@ -172,10 +179,11 @@ module top_i2s_spdif #(
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
         .dbg_fs(dbg_fs),
+        .dbg_tone(dbg_tone),
         .probes(dbg_probes)
     );
 
-    jtag_debug #(.CHANNELS(13)) u_jtag_debug (
+    jtag_debug #(.CHANNELS(14)) u_jtag_debug (
         .probes(dbg_probes)
     );
 

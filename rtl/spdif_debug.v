@@ -44,7 +44,8 @@ module spdif_debug (
     input  wire [11:0] dbg_fifo_max,  // core_clk-domain FIFO level max
     input  wire        clk25,         // board 25 MHz reference (fs_detect domain)
     input  wire [21:0] dbg_fs,        // clk25 domain: {detected, bank, period[19:0]}
-    output wire [13*32-1:0] probes
+    input  wire [31:0] dbg_tone,      // core_clk: {2'b00, freq_idx, peak[23:0]}
+    output wire [14*32-1:0] probes
 );
 
 // ---- external-label diagnostics, synchronized into mclk ------------------
@@ -217,7 +218,20 @@ cdc_snapshot #(.WIDTH(22)) u_sync_fs (
 );
 wire [31:0] probe_ch12 = {8'hF7, dbg_fs_sync[21:20], dbg_fs_sync[19:0], 2'b00};
 
+// ch13 (test-tone sweep, MEASURE builds): {F8, freq_idx[5:0], 2'b00,
+// peak[23:8]}.  In normal builds dbg_tone is tied 0 -> the F8 signature
+// never matches and the host marks the channel absent.
+/* verilator lint_off UNUSEDSIGNAL */
+wire [31:0] dbg_tone_sync;   // [31:30]/[7:0] are padding by design
+/* verilator lint_on UNUSEDSIGNAL */
+cdc_snapshot #(.WIDTH(32)) u_sync_tone (
+    .src_clk(core_clk), .src_rst_n(reset_e2_n), .din(dbg_tone),
+    .dst_clk(mclk),     .dst_rst_n(reset_e2_n), .dout(dbg_tone_sync)
+);
+wire [31:0] probe_ch13 = {8'hF8, dbg_tone_sync[29:24], 2'b00, dbg_tone_sync[23:8]};
+
 assign probes = {
+    probe_ch13,
     probe_ch12,
     probe_ch11,
     probe_ch10,
