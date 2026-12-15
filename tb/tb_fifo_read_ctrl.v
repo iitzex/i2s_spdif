@@ -5,8 +5,9 @@
 //   1. ready is low until rd_level reaches PREFILL_WORDS.
 //   2. ready follows rd_valid combinationally.
 //   3. ready drops (re-prefills) when rd_level falls below UNDERFILL_WORDS.
-//   4. `rd_und` counts real tx_underrun events and saturates at 15; it does
-//      not count anything while tx_underrun is low.
+//   4. `rd_und` counts gate DISARM events (buffer drains): one per
+//      prefilled 1->0 transition; per-subframe tx_underrun pulses do not
+//      count (they fire every subframe of a refill window).
 //
 // `timescale 1ns/1ps
 `default_nettype none
@@ -107,25 +108,30 @@ module tb_fifo_read_ctrl;
         @(negedge clk); rd_level = 11'd8;  #1;
         @(posedge clk); #1; check("re-armed at PREFILL", ready, 1);
 
-        // ---- underrun ------------------------------------------------------
-        // Nothing counts while tx_underrun is low (the old dead
-        // `sample_pop && empty` port pair was removed with the dead-code
-        // cleanup, so the bug class is gone at the interface).
-        tx_underrun = 1'b0;
-        repeat (3) @(posedge clk); #1;
-        check("no underrun without tx_underrun", underrun_sat, 0);
+        // ---- drain events (re-prefill semantics) ---------------------------
+        // underrun_sat counts gate DISARMS (prefilled 1->0), one per buffer
+        // drain -- NOT per-subframe tx_underrun pulses (the refill window
+        // pulses it every subframe, which saturated the old counter within
+        // 160 us and blinded it to everything after).
+        // The underfill test above already caused drain #1 (level 8 -> 3
+        // < UNDERFILL=4 while armed).
+        check("drain event from underfill", underrun_sat, 1);
 
-        // Real underrun events count up and saturate at 15.
+        // tx_underrun pulses alone must not count.
         tx_underrun = 1'b1;
-        for (i = 0; i < 20; i = i + 1) begin
-            @(posedge clk); #1;
-            exp = (i + 1 > 15) ? 15 : i + 1;
-            if (underrun_sat !== exp[3:0]) begin
-                $display("ERROR underrun[%0d]: got %0d expected %0d", i, underrun_sat, exp);
-                errors = errors + 1;
-            end
-        end
-        check("underrun saturates", underrun_sat, 15);
+        repeat (20) @(posedge clk); #1;
+        check("tx_underrun pulses do not count", underrun_sat, 1);
+        tx_underrun = 1'b0;
+
+        // a second disarm counts
+        @(negedge clk); rd_level = 11'd3;  #1;
+        @(posedge clk); #1;
+        @(negedge clk); rd_level = 11'd3;  #1;
+        @(posedge clk); #1;
+        check("second drain counts", underrun_sat, 2);
+        // re-arm so the min/max telemetry below sees the operating state
+        @(negedge clk); rd_level = 11'd8;  #1;
+        @(posedge clk); #1; check("re-armed again", ready, 1);
 
         // ---- P2-2 level min/max telemetry ----------------------------
         // Only post-prefill levels are tracked; the operating min is 3.

@@ -321,8 +321,9 @@ module tb_i2s_spdif_fifo;
         end
         repeat (64*16) @(posedge core_clk);
         #1;
-        if (rd_und != 4'd15) begin
-            $display("ERROR expected underrun counter to saturate during empty pause: %0d", rd_und);
+        // rd_und counts drain events (gate disarms): one pause = one event
+        if (rd_und < 4'd1) begin
+            $display("ERROR expected a drain event during empty pause: %0d", rd_und);
             errors = errors + 1;
         end
 

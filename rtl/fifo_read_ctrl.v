@@ -15,7 +15,12 @@ module fifo_read_ctrl #(
     input  wire       clk,
     input  wire       reset_n,
     input  wire       rd_valid,      // !empty from the async FIFO
-    input  wire       tx_underrun,   // subframe started with no fresh sample
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  wire       tx_underrun,   // kept for interface compat; the drain-event
+                                     // counter below supersedes per-subframe
+                                     // underrun counting (spdif_tx still pulses
+                                     // it every refill subframe)
+    /* verilator lint_on UNUSEDSIGNAL */
     input  wire [ADDR_W:0] rd_level,  // FIFO occupancy in words
     input  wire       bypass = 1'b0,   // bypass prefill/re-prefill policy
     output wire       ready,
@@ -81,15 +86,27 @@ module fifo_read_ctrl #(
         end
     end
 
-    // Count real underruns: a subframe started but no fresh sample was
-    // available (spdif_tx repeats the previous sample).  (The original
-    // `sample_pop && empty` condition could never fire because sample_pop
-    // already implies !empty; those ports were removed in the dead-code
-    // cleanup, so that bug class can no longer be reintroduced here.)
+    // Count buffer-DRAIN events: one per gate disarm (prefilled 1 -> 0),
+    // i.e. each time the level fell below UNDERFILL_WORDS and playback went
+    // into the designed mute-and-refill window.  The previous counter ticked
+    // per-subframe tx_underrun pulses, which saturated the 4-bit register
+    // within 160 us of the first drain (every refill subframe counted) and
+    // blinded it to everything after -- an event counter distinguishes "one
+    // transient drain" from "persistent starvation".
+    // With UNDERFILL_WORDS=0 (sticky prefill) the gate never disarms, so this
+    // counter stays 0 by definition; tx_underrun is kept for interface
+    // compatibility only.
+    reg prefilled_d;
+    always @(posedge clk)
+        if (!reset_n)
+            prefilled_d <= 1'b0;
+        else
+            prefilled_d <= prefilled;
+
     always @(posedge clk) begin
         if (!reset_n)
             underrun_sat <= 4'd0;
-        else if (tx_underrun && (underrun_sat != 4'd15))
+        else if (prefilled_d && !prefilled && (underrun_sat != 4'd15))
             underrun_sat <= underrun_sat + 4'd1;
     end
 
