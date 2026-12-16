@@ -59,9 +59,10 @@ module i2s_spdif_fifo #(
 );
 
     // BCLK-domain reset for independent input clock.
-    
+    /* verilator lint_off PROCASSINIT */
     reg [7:0] wpor = 8'd0;   // POR counter: no reset branch, init IS the reset
-    
+    /* verilator lint_on PROCASSINIT */
+
     always @(posedge bclk) begin
         if (!(&wpor))
             wpor <= wpor + 8'd1;
@@ -129,8 +130,14 @@ module i2s_spdif_fifo #(
     // are zeros and the 16->24 alignment is lossless; the 24->16 truncation
     // happens only AFTER the PEQ (see sample_tx16 below). Board depth is
     // 2048x25 (three ECP5 DP16KD blocks).
-    wire [23:0] sample24 =
-        (AUDIO_WIDTH == 24) ? wr_data[23:0] : {wr_data[15:0], 8'b0};
+    wire [23:0] sample24;
+    generate
+        if (AUDIO_WIDTH == 24) begin : g_w24
+            assign sample24 = wr_data;
+        end else begin : g_w16
+            assign sample24 = {wr_data[15:0], 8'b0};
+        end
+    endgenerate
     // monitor view (peak/clip/jump stats): top-16 of the captured sample,
     // identical semantics to the pre-P3-2B 16-bit path.
     wire [15:0] fifo_wr16 = sample24[23:8];
@@ -288,9 +295,10 @@ module i2s_spdif_fifo #(
 
     // Free-running PEQ clip-event counter (JTAG ch11). Unlike the 4-bit
     // saturating dbg_peq_clip, this keeps counting past 15 events.
-    
+    /* verilator lint_off PROCASSINIT */
     reg [23:0] peq_clip_cnt = 24'd0;
-    
+    /* verilator lint_on PROCASSINIT */
+
     always @(posedge core_clk) begin
         if (core_reset_n && peq_clip_ev)
             peq_clip_cnt <= peq_clip_cnt + 24'd1;

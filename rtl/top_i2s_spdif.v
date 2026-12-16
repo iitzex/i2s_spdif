@@ -50,27 +50,30 @@ module top_i2s_spdif #(
     assign DIN_P  = DATA;   // data  pass-through
 
     // ---- core clock: MCLK / CORE_CLK_DIV -> 128*Fs ------------------------
-    
+    /* verilator lint_off PROCASSINIT */
     reg [1:0] div_cnt = 2'd0;   // POR counters: init IS the reset (no rst branch)
-    
+    /* verilator lint_on PROCASSINIT */
+
     always @(posedge MCLK)
         div_cnt <= div_cnt + 2'd1;
     wire core_clk = (CORE_CLK_DIV == 1) ? MCLK :
                     (CORE_CLK_DIV == 2) ? div_cnt[0] : div_cnt[1];
 
     // ---- power-on resets: one per clock domain -----------------------------
-    
+    /* verilator lint_off PROCASSINIT */
     reg [7:0] por = 8'd0;       // POR counter: init IS the reset
-    
+    /* verilator lint_on PROCASSINIT */
+
     always @(posedge core_clk) begin
         if (!(&por))
             por <= por + 8'd1;
     end
     wire reset_n = &por;        // core_clk domain (audio path)
 
-    
+    /* verilator lint_off PROCASSINIT */
     reg [7:0] por_e2 = 8'd0;    // POR counter: init IS the reset
-    
+    /* verilator lint_on PROCASSINIT */
+
     always @(posedge MCLK) begin
         if (!(&por_e2))
             por_e2 <= por_e2 + 8'd1;
@@ -149,9 +152,10 @@ module top_i2s_spdif #(
     // encoded sequence. syn_useioff is only a hint: the build log must confirm
     // that nextpnr really packed it into IOLOGIC.
     (* syn_useioff = 1 *)
-    
+    /* verilator lint_off PROCASSINIT */
     reg spdif_out_ioff = 1'b0;        // keeps SPDIF_OUT low through POR; no rst branch
-    
+    /* verilator lint_on PROCASSINIT */
+
     always @(posedge core_clk)
         spdif_out_ioff <= spdif_out;
 

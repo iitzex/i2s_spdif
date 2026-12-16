@@ -66,12 +66,14 @@ module ecp5_jtagg_ila #(
     wire [31:0] status2_word = {8'hA7, ila_trig_offset[15:0], 8'd0};
 
     // Stream sequencer state (JTCK domain)
+    /* verilator lint_off PROCASSINIT */
     reg [31:0] shift_reg   = 32'd0;
     reg [31:0] next_word   = 32'd0;
     reg [4:0]  bit_cnt     = 5'd0;
     reg [31:0] word_cnt    = 32'd0;
     reg [31:0] burst_len   = 32'd0;
     reg        stream_on   = 1'b0;
+    /* verilator lint_on PROCASSINIT */
 
     wire data_capture   = er1_capture && (channel == CH_DATA);
     wire status_capture = er1_capture && (channel == CH_STATUS);
@@ -86,8 +88,10 @@ module ecp5_jtagg_ila #(
     // Auto re-arm: when a burst readout completes, toggle across to the
     // sample clock domain and pulse the ILA arm, so the next trigger is
     // captured without a host command or reset. (arm input also works.)
+    /* verilator lint_off PROCASSINIT */
     reg        rearm_toggle = 1'b0;
     reg [2:0]  rearm_sync   = 3'd0;
+    /* verilator lint_on PROCASSINIT */
     always @(posedge clk) rearm_sync <= {rearm_sync[1:0], rearm_toggle};
     wire arm_pulse = rearm_sync[2] ^ rearm_sync[1];
 

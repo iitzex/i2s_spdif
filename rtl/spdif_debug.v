@@ -179,7 +179,9 @@ wire [31:0] probe_ch5 = {16'hC5, 4'h0, dbg_peq_clip_sync, 1'b0, spdif_pre, 4'h0}
 wire        ever_det;
 reg  [3:0]  spdif_valid_cnt;
 
+/* verilator lint_off PROCASSINIT */
 reg         ever_det_r = 1'b0;
+/* verilator lint_on PROCASSINIT */
 
 assign ever_det = ever_det_r;
 always @(posedge mclk) begin

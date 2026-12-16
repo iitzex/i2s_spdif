@@ -70,7 +70,7 @@ module ecp5_jtagg_debug #(
     // ---- JTAGG: JTAG TAP <-> fabric bridge -------------------------------
     // Initializers give the registers a defined pre-reset state; the async
     // jrstn reset below is the real init (verilator PROCASSINIT).
-    
+    /* verilator lint_off PROCASSINIT */
     /* verilator lint_off UNUSEDSIGNAL */
     // er1_dr[0]/er2_dr[0] drive JTDO1/JTDO2 (JTAGG); unused in SIM lint.
     reg [31:0] er1_dr   = 32'd0;   // ER1 shift-out register
@@ -82,6 +82,7 @@ module ecp5_jtagg_debug #(
     reg        jce1_q   = 1'b0;
     reg        jce2_q   = 1'b0;
     reg        jshift_q = 1'b0;
+    /* verilator lint_on PROCASSINIT */
 
 `ifndef SIM
     JTAGG #(.ER1("ENABLED"), .ER2("ENABLED")) u_jtagg (
@@ -100,10 +101,11 @@ module ecp5_jtagg_debug #(
 `endif
 
     // ---- Probe synchronization + channel mux -----------------------------
-    
+    /* verilator lint_off PROCASSINIT */
     reg [CHANNELS*32-1:0] probe_meta = {(CHANNELS*32){1'b0}};
     reg [CHANNELS*32-1:0] probe_sync = {(CHANNELS*32){1'b0}};
-    
+    /* verilator lint_on PROCASSINIT */
+
     always @(posedge jtck) begin
         probe_meta <= probes;
         probe_sync <= probe_meta;
@@ -167,9 +169,10 @@ module ecp5_jtagg_debug #(
     //   that access's Update-DR, wrapping back to 0 after AUTO_N-1
     // er2_in[7] self-clears on commit, otherwise the stale enable bit would
     // re-commit the same write at every later Update-DR.
-    
+    /* verilator lint_off PROCASSINIT */
     reg auto_rot = 1'b0;   // auto-rotate scan mode
     reg er1_seen = 1'b0;   // an ER1 capture happened since the last advance
+    /* verilator lint_on PROCASSINIT */
     
     always @(posedge jtck or negedge jrstn) begin
         if (!jrstn) begin

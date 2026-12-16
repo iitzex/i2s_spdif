@@ -21,12 +21,13 @@ module spdif_rx_probe (
     // ---- input sync + transition detector ---------------------------------
     // No reset branch: these free-run from power-up, the declaration
     // initializers ARE the reset (lint_off is intentional, not style).
-    
+    /* verilator lint_off PROCASSINIT */
     reg s0 = 1'b0;
     reg s1 = 1'b0;
     reg prev = 1'b0;
     reg [3:0] cyc = 4'd0;          // mclk cycles since last line transition
-    
+    /* verilator lint_on PROCASSINIT */
+
     wire in = s1;
 
     always @(posedge clk) begin
@@ -43,9 +44,10 @@ module spdif_rx_probe (
     wire sample_en = (cyc[1:0] == 2'b10);
 
     // ---- half-cell shift register + preamble detection --------------------
-    
+    /* verilator lint_off PROCASSINIT */
     reg [8:0] hsr = 9'd0;          // [8] = half-cell before the 8-bit window
-    
+    /* verilator lint_on PROCASSINIT */
+
     always @(posedge clk)
         if (sample_en)
             hsr <= {hsr[7:0], in};
