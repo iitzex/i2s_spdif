@@ -9,6 +9,8 @@
 //   I2S_DELAY=0 -> the present data bit is the MSB (capture it here)
 // Therefore no extra skip_first state is needed; chan_bit starts at 0 for
 // I2S_DELAY=1 and at 1 for I2S_DELAY=0.
+`timescale 1ns / 1ps
+
 module i2s_rx #(
     parameter AUDIO_WIDTH = 16,
     parameter I2S_DELAY   = 1

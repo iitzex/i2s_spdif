@@ -39,6 +39,7 @@ module tb_fifo_read_ctrl;
         .ready(ready),
         .underrun_sat(underrun_sat),
         .level_min(level_min),
+        .bypass(1'b0),
         .level_max(level_max)
     );
 
@@ -55,6 +56,7 @@ module tb_fifo_read_ctrl;
         .ready(sticky_ready),
         .underrun_sat(),
         .level_min(),
+        .bypass(1'b0),
         .level_max()
     );
 

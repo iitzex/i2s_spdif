@@ -24,6 +24,7 @@
 # are kept as aliases.
 
 IVERILOG = iverilog
+IVFLAGS  = -g2012 -DSIM -I tb
 VVP      = vvp
 YOSYS    = yosys
 NEXTPNR  = nextpnr-ecp5
@@ -38,7 +39,8 @@ CHECK_SRC = tb/bmc_check.v                     # test-only decoder, never in boa
 
 TOP      = top_i2s_spdif
 LPF      = pins_i5.lpf
-BOARD_SRC = rtl/spdif_tx.v rtl/datapath_ila.v rtl/spdif_rx_probe.v rtl/$(TOP).v rtl/jtag_debug.v \
+BOARD_SRC = rtl/spdif_tx.v rtl/datapath_ila_bram.v rtl/spdif_rx_probe.v rtl/$(TOP).v \
+	rtl/ecp5_jtagg_debug.v rtl/ecp5_jtagg_ila.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_input_mon.v \
 	rtl/i2s_activity_led.v rtl/dds_sweep.v \
 	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
@@ -67,7 +69,7 @@ sim_i2s_rx: $(BUILD)/$(I2S_RX_BIN)
 	$(VVP) $(BUILD)/$(I2S_RX_BIN)
 
 $(BUILD)/$(I2S_RX_BIN): $(I2S_RX_TB) rtl/i2s_rx.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- Board-path simulation -------------------------------------------------
 # sim_path (fifo_read_ctrl/input_mon unit TBs) and sim_debug are IN the suite:
@@ -84,10 +86,10 @@ PASS_BIN = tb_audio_passthrough
 sim_passthrough: $(BUILD)/$(PASS_BIN)
 	$(VVP) $(BUILD)/$(PASS_BIN)
 
-$(BUILD)/$(PASS_BIN): $(PASS_TB) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
+$(BUILD)/$(PASS_BIN): $(PASS_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- Encoder cross-check: original golden vs spdif_tx ---------------------
 CROSS_BINS = tbcross16 tbcross24 tbcross16d tbcross24d
@@ -98,7 +100,7 @@ CROSS_DEFS_16d = -DAUDIO_WIDTH=16 -DI2S_DELAY=1
 CROSS_DEFS_24d = -DAUDIO_WIDTH=24 -DI2S_DELAY=1
 
 CROSS_TB = tb/tb_spdif_crosscheck.v
-CROSS_SRC = $(CROSS_TB) $(CHECK_SRC) tb/i2s_to_spdif_golden.v rtl/spdif_tx.v rtl/datapath_ila.v
+CROSS_SRC = $(CROSS_TB) $(CHECK_SRC) tb/i2s_to_spdif_golden.v rtl/spdif_tx.v
 
 sim_crosscheck: cross16 cross24 cross16d cross24d
 	@echo "ALL CROSSCHECKS PASS (16/24-bit, delay=0 and delay=1)"
@@ -116,27 +118,66 @@ DEBUG_BIN = tb_spdif_debug
 sim_debug: $(BUILD)/$(DEBUG_BIN)
 	$(VVP) $(BUILD)/$(DEBUG_BIN)
 
-# ---- observation-only datapath ILA ----------------------------------------
-ILA_TB  = tb/tb_datapath_ila.v
-ILA_BIN = tb_datapath_ila
+$(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v rtl/spdif_rx_probe.v rtl/cdc_snapshot.v rtl/ref_stability_mon.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
+# ---- JTAGG debug + BRAM ILA (ecp5-JTAGG) -----------------------------------
+JTAGG_TB  = tb/tb_ecp5_jtagg_debug.v
+JTAGG_BIN = tb_ecp5_jtagg_debug
+
+sim_jtag: $(BUILD)/$(JTAGG_BIN)
+	$(VVP) $(BUILD)/$(JTAGG_BIN)
+
+$(BUILD)/$(JTAGG_BIN): $(JTAGG_TB) rtl/ecp5_jtagg_debug.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
+
+# ---- ILA sample interface + BRAM ILA (ecp5-JTAGG) --------------------------
 ILA_TX_TB  = tb/tb_spdif_tx_ila.v
 ILA_TX_BIN = tb_spdif_tx_ila
 
-sim_ila: $(BUILD)/$(ILA_BIN) $(BUILD)/$(ILA_TX_BIN)
-	$(VVP) $(BUILD)/$(ILA_BIN)
+sim_ila: $(BUILD)/$(ILA_TX_BIN) sim_ila_bram
 	$(VVP) $(BUILD)/$(ILA_TX_BIN)
 
-$(BUILD)/$(ILA_BIN): $(ILA_TB) rtl/datapath_ila.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $(ILA_TB) rtl/datapath_ila.v
+ILA_BRAM_TB  = tb/tb_datapath_ila_bram.v
+ILA_BRAM_BIN = tb_datapath_ila_bram
 
-$(BUILD)/$(ILA_TX_BIN): $(ILA_TX_TB) rtl/spdif_tx.v rtl/datapath_ila.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $(ILA_TX_TB) rtl/spdif_tx.v rtl/datapath_ila.v
+sim_ila_bram: $(BUILD)/$(ILA_BRAM_BIN) $(BUILD)/tb_datapath_ila_bram_params \
+		$(BUILD)/tb_datapath_ila_bram_rand
+	$(VVP) $(BUILD)/$(ILA_BRAM_BIN)
+	$(VVP) $(BUILD)/tb_datapath_ila_bram_params
+	$(VVP) $(BUILD)/tb_datapath_ila_bram_rand +SEED=1 +ROUNDS=100
+	$(VVP) $(BUILD)/tb_datapath_ila_bram_rand +SEED=987654 +ROUNDS=100
+	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=8 -DCFG_POST=7 -DCFG_PRE=8 -o $(BUILD)/tb_ila_rand_small tb/tb_datapath_ila_bram_rand.v rtl/datapath_ila_bram.v
+	$(VVP) $(BUILD)/tb_ila_rand_small +SEED=4242 +ROUNDS=100
+	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=64 -DCFG_POST=1 -DCFG_PRE=0 -o $(BUILD)/tb_ila_rand_wide tb/tb_datapath_ila_bram_rand.v rtl/datapath_ila_bram.v
+	$(VVP) $(BUILD)/tb_ila_rand_wide +SEED=777 +ROUNDS=100
+	@for bad in BAD_DEPTH BAD_DEPTH1 BAD_POST BAD_POST_NEG BAD_PRE_MIN BAD_PRE_NEG; do \
+		$(IVERILOG) $(IVFLAGS) -D$$bad -o $(BUILD)/tb_ila_guard \
+			tb/tb_datapath_ila_bram_guard.v rtl/datapath_ila_bram.v || \
+			{ echo "FAIL guard $$bad compile error"; exit 1; }; \
+		if $(VVP) $(BUILD)/tb_ila_guard > $(BUILD)/guard.log 2>&1; then \
+			echo "FAIL guard $$bad did not fire"; cat $(BUILD)/guard.log; exit 1; \
+		else \
+			echo "PASS guard $$bad: $$(grep -o 'datapath_ila_bram:.*' $(BUILD)/guard.log | head -1)"; \
+		fi; \
+	done
+
+$(BUILD)/$(ILA_BRAM_BIN): $(ILA_BRAM_TB) rtl/datapath_ila_bram.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(ILA_BRAM_TB) rtl/datapath_ila_bram.v
+
+$(BUILD)/tb_datapath_ila_bram_params: tb/tb_datapath_ila_bram_params.v rtl/datapath_ila_bram.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ tb/tb_datapath_ila_bram_params.v rtl/datapath_ila_bram.v
+
+$(BUILD)/tb_datapath_ila_bram_rand: tb/tb_datapath_ila_bram_rand.v rtl/datapath_ila_bram.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ tb/tb_datapath_ila_bram_rand.v rtl/datapath_ila_bram.v
+
+$(BUILD)/$(ILA_TX_BIN): $(ILA_TX_TB) rtl/spdif_tx.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(ILA_TX_TB) rtl/spdif_tx.v
 
 $(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v \
-	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/datapath_ila.v rtl/cdc_snapshot.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
-		rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/datapath_ila.v
+	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/cdc_snapshot.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
+		rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
 
 # ---- PEQ biquad unit self-check --------------------------------------------
 PEQ_TB  = tb/tb_peq_biquad.v
@@ -149,10 +190,10 @@ sim_peq: $(BUILD)/$(PEQ_BIN) $(BUILD)/$(PEQ_STEREO_BIN)
 	$(VVP) $(BUILD)/$(PEQ_STEREO_BIN)
 
 $(BUILD)/$(PEQ_BIN): $(PEQ_TB) rtl/peq_biquad.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $(PEQ_TB) rtl/peq_biquad.v
+	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_TB) rtl/peq_biquad.v
 
 $(BUILD)/$(PEQ_STEREO_BIN): $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_biquad.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_biquad.v
+	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_biquad.v
 
 # ---- board path helper unit checks -----------------------------------------
 INPUT_MON_BIN = tb_i2s_input_mon
@@ -169,23 +210,28 @@ sim_activity: $(BUILD)/$(ACTIVITY_BIN)
 	$(VVP) $(BUILD)/$(ACTIVITY_BIN)
 
 $(BUILD)/$(ACTIVITY_BIN): $(ACTIVITY_TB) rtl/i2s_activity_led.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- JTAGG debug port (incl. auto-rotate scan) -----------------------------
-JTAG_TB  = tb/tb_jtag_debug.v
-JTAG_BIN = tb_jtag_debug
+JTAG_TB  = tb/tb_ecp5_jtagg_debug.v
+JTAG_BIN = tb_ecp5_jtagg_debug
 
-sim_jtag: $(BUILD)/$(JTAG_BIN)
+sim_jtag: $(BUILD)/$(JTAG_BIN) $(BUILD)/tb_ecp5_jtagg_ila
 	$(VVP) $(BUILD)/$(JTAG_BIN)
+	$(VVP) $(BUILD)/tb_ecp5_jtagg_ila
 
-$(BUILD)/$(JTAG_BIN): $(JTAG_TB) rtl/jtag_debug.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+$(BUILD)/$(JTAG_BIN): $(JTAG_TB) rtl/ecp5_jtagg_debug.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
+
+$(BUILD)/tb_ecp5_jtagg_ila: tb/tb_ecp5_jtagg_ila.v rtl/ecp5_jtagg_debug.v \
+		rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 $(BUILD)/$(INPUT_MON_BIN): tb/tb_i2s_input_mon.v rtl/i2s_input_mon.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 $(BUILD)/$(READ_CTRL_BIN): tb/tb_fifo_read_ctrl.v rtl/fifo_read_ctrl.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- board-path integration self-check -------------------------------------
 BOARD_TB  = tb/tb_i2s_spdif_fifo.v
@@ -194,10 +240,10 @@ BOARD_BIN = tb_i2s_spdif_fifo
 sim_board: $(BUILD)/$(BOARD_BIN)
 	$(VVP) $(BUILD)/$(BOARD_BIN)
 
-$(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
+$(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- Verilator lint (P2/P3 hygiene; non-fail, baseline is current count) ---
 # verilator --lint-only -Wall -DSIM over the board RTL.  Warnings are reported
@@ -217,10 +263,10 @@ P32_BIN = tb_p3_24bit_capture
 sim_p3_2a: $(BUILD)/$(P32_BIN)
 	$(VVP) $(BUILD)/$(P32_BIN)
 
-$(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v rtl/fifo_async.v \
+$(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_biquad.v rtl/peq_stereo.v rtl/fs_detect.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- P3-1 Fs detection (44.1/48 kHz bank select) ---------------------------
 FS_TB  = tb/tb_fs_detect.v
@@ -250,7 +296,7 @@ sim_cdc: $(BUILD)/$(CDC_BIN)
 	$(VVP) $(BUILD)/$(CDC_BIN)
 
 $(BUILD)/$(CDC_BIN): $(CDC_TB) rtl/cdc_snapshot.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $^
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- jitter monitor self-check (board-only observation logic) ---------------
 JITTER_TB  = tb/tb_jitter_mon.v
@@ -260,7 +306,7 @@ sim_jitter: $(BUILD)/$(JITTER_BIN)
 	$(VVP) $(BUILD)/$(JITTER_BIN)
 
 $(BUILD)/$(JITTER_BIN): $(JITTER_TB) rtl/jitter_mon.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $(JITTER_TB) rtl/jitter_mon.v
+	$(IVERILOG) $(IVFLAGS) -o $@ $(JITTER_TB) rtl/jitter_mon.v
 
 # ---- 25 MHz reference frequency/stability monitor self-check ---------------
 CLKMON_TB  = tb/tb_ref_stability_mon.v
@@ -270,7 +316,7 @@ sim_clkmon: $(BUILD)/$(CLKMON_BIN)
 	$(VVP) $(BUILD)/$(CLKMON_BIN)
 
 $(BUILD)/$(CLKMON_BIN): $(CLKMON_TB) rtl/ref_stability_mon.v rtl/cdc_snapshot.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM -o $@ $(CLKMON_TB) rtl/ref_stability_mon.v rtl/cdc_snapshot.v
+	$(IVERILOG) $(IVFLAGS) -o $@ $(CLKMON_TB) rtl/ref_stability_mon.v rtl/cdc_snapshot.v
 
 # ---- Replay + VCD debug harness -------------------------------------------
 # Examples:
@@ -283,10 +329,10 @@ REPLAY_DEF = -DNUM_FRAMES=200
 replay: $(BUILD)/$(REPLAY_BIN)
 	$(VVP) $(BUILD)/$(REPLAY_BIN) +vcd=$(BUILD)/replay.vcd $(REPLAY_ARGS)
 
-$(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/datapath_ila.v rtl/i2s_rx.v \
+$(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v \
 	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
 	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
-	$(IVERILOG) -g2012 -DSIM $(REPLAY_DEF) -o $@ $^
+	$(IVERILOG) $(IVFLAGS) $(REPLAY_DEF) -o $@ $^
 
 synth: synth-board
 
@@ -360,3 +406,26 @@ clean:
 
 .PHONY: all sim sim_i2s_rx sim_passthrough sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_ila sim_jitter sim_clkmon sim_peq sim_path sim_activity replay synth synth-board pnr build jtag-check jtag-fifo-watch flash sram \
 	program test-synth test-pnr test-bit test-flash test-sram clean sim_unit
+
+# ---- vendored ecp5-JTAGG files ----------------------------------------------
+# rtl/ecp5_jtagg_*.v, rtl/datapath_ila_bram.v, the tb_ecp5_jtagg_* /
+# tb_datapath_ila_bram_* testbenches, tb/jtag_tap_model.vh and
+# host/{dirtyjtag,jtag_common,ila_read}.py are vendored from the ecp5-JTAGG
+# repo (source of truth). Edit there first, then copy here; this target
+# verifies the copies match when the sibling checkout is present.
+VENDOR_SRC ?= ../ecp5-JTAGG
+VENDOR_FILES = rtl/ecp5_jtagg_debug.v rtl/ecp5_jtagg_ila.v \
+	rtl/datapath_ila_bram.v tb/tb_ecp5_jtagg_debug.v tb/tb_ecp5_jtagg_ila.v \
+	tb/tb_datapath_ila_bram.v tb/tb_datapath_ila_bram_guard.v \
+	tb/tb_datapath_ila_bram_params.v tb/tb_datapath_ila_bram_rand.v \
+	tb/jtag_tap_model.vh host/dirtyjtag.py host/jtag_common.py host/ila_read.py
+
+.PHONY: check-vendor
+check-vendor:
+	@if [ ! -d "$(VENDOR_SRC)" ]; then \
+		echo "check-vendor: $(VENDOR_SRC) not present, skipped"; exit 0; fi; \
+	fail=0; for f in $(VENDOR_FILES); do \
+		cmp -s "$$f" "$(VENDOR_SRC)/$$f" || { echo "DIFF $$f"; fail=1; }; \
+	done; \
+	if [ $$fail -eq 0 ]; then echo "check-vendor: all vendored files match $(VENDOR_SRC)"; \
+	else echo "check-vendor: vendored files differ (see above)"; exit 1; fi

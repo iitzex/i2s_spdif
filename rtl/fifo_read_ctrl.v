@@ -22,7 +22,7 @@ module fifo_read_ctrl #(
                                      // it every refill subframe)
     /* verilator lint_on UNUSEDSIGNAL */
     input  wire [ADDR_W:0] rd_level,  // FIFO occupancy in words
-    input  wire       bypass = 1'b0,   // bypass prefill/re-prefill policy
+    input  wire       bypass,   // bypass prefill/re-prefill policy
     output wire       ready,
     output reg  [3:0] underrun_sat,
     // FIFO level telemetry after startup prefill; not cleared by underrun.

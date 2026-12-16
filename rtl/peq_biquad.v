@@ -35,6 +35,8 @@
 // W_ACC scales with the sample width: max transient state ~ (|B1|+|A1|+|B2|)
 // * 2^23 * 2^15 < 2^41, so 48 bits keeps the same ~9-bit headroom the 40-bit
 // accumulator had over the 16-bit path.
+`timescale 1ns / 1ps
+
 module peq_biquad (
     input  wire               clk,
     input  wire               reset_n,
@@ -52,12 +54,12 @@ module peq_biquad (
 );
 
     localparam integer QSHIFT = 15;            // coefficient fractional bits
-    localparam integer W_ACC  = 48;            // accumulator width (24-bit samples + Q15 + headroom)
+    localparam integer W_ACC  = 48;            // accumulator width
     localparam integer W_OUT  = 24;            // output width
     localparam integer W_ERR  = QSHIFT;        // error feedback residue width
     // saturation thresholds in accumulator (Q15 output) scale
-    localparam signed [W_ACC-1:0] OUT_MAX_ACC = 48'sd8388607;    //  2^23-1
-    localparam signed [W_ACC-1:0] OUT_MIN_ACC = -48'sd8388608;   // -2^23
+    localparam signed [W_ACC-1:0] OUT_MAX_ACC = 48'sd8388607;
+    localparam signed [W_ACC-1:0] OUT_MIN_ACC = -48'sd8388608;
     localparam signed [W_OUT-1:0] OUT_MAX     = 24'sd8388607;
     localparam signed [W_OUT-1:0] OUT_MIN     = -24'sd8388608;
     localparam [3:0]              CLIP_SAT_MAX = 4'd15;
@@ -73,7 +75,7 @@ module peq_biquad (
     // Output quantizer: y = b0*x + s1_acc + previous remainder, truncated
     // toward -inf (arithmetic >>>), then saturated.
     //
-    // WHY EF: the TDF2 loop feeds the saturated output back into the
+    // WHY EF: the TDF2 loop feeds the saturated 16-bit output back into the
     // state, so the quantizer nonlinearity + lightly damped poles create
     // limit cycles.  Measured on this coefficient set (tb_peq_biquad):
     //   truncation          -> silence parks at -2 LSB (-84 dBFS), and a
@@ -91,7 +93,7 @@ module peq_biquad (
     wire signed [W_ACC-1:0] y_in    = y_acc + { {W_ACC-W_ERR{1'b0}}, ef_err };
     wire signed [W_ACC-1:0] y_shift = y_in >>> QSHIFT;
 
-    // saturation: shifted accumulator outside signed 24-bit range.
+    // saturation: shifted accumulator outside signed 16-bit range.
     // (The EF remainder added before the shift can push a borderline value to
     // +/-full-scale; that is a real saturation, so it counts.)
     wire clip = (y_shift > OUT_MAX_ACC) || (y_shift < OUT_MIN_ACC);

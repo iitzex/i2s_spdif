@@ -2,6 +2,8 @@
 // Audio-level indicator for the Colorlight i5 active-low user LED.
 // The stable sample bus and event toggle cross from BCLK to core_clk; samples
 // arrive much slower than core_clk, so the two-stage data sync settles first.
+`timescale 1ns / 1ps
+
 module i2s_activity_led #(
     parameter integer DECAY_BITS = 14
 ) (
@@ -40,7 +42,7 @@ module i2s_activity_led #(
     reg [DECAY_BITS-1:0] decay_count;
 
     wire [8:0] scaled_level = sample_sync[15] ?
-        ((~sample_sync[15:7]) + (sample_sync[6:0] == 7'd0)) :
+        ((~sample_sync[15:7]) + {8'd0, (sample_sync[6:0] == 7'd0)}) :
         sample_sync[15:7];
     wire [7:0] amplitude_level =
         (scaled_level > 9'd255) ? 8'hff : scaled_level[7:0];

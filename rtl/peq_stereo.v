@@ -34,7 +34,6 @@
 // +3 dB EQ shape is preserved to within coefficient rounding.  Cost: the whole
 // response sits ~3.7 dB lower (1 kHz ends up at -0.74 dB vs the input).
 // 0.65 instead of 0.655 leaves a 251 LSB margin after Q8.15 rounding.
-// P3-2B: ports are 24-bit; the bound is scale-relative (|y| <= 0.9924 * 2^23).
 module peq_stereo #(
     // 44.1 kHz bank (RBJ peaking +3 dB @ 1 kHz / Q=2, scaled by k=0.65).
     parameter signed [23:0] B0 = 24'sh005432,  //  21554 = round( 33160 * 0.65)

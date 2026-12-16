@@ -48,8 +48,8 @@ i2s_rx（bclk 域，輸出 {wr_channel, sample}）
     channel bit，CHANNEL_FROM_SAMPLE=1）→ spdif_out_ioff（IOLOGIC）→ SPDIF_OUT
 
 觀測（與音訊路徑隔離）：
-spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
-10 channels）→ host/ 腳本
+spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
+ hard primitive，12 probe channels + BRAM ILA ch12–14）→ host/ 腳本
 ```
 
 三個時脈域，各自有獨立的 POR 計數器：
@@ -126,10 +126,10 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 
 | 檔案 | 用途 |
 | --- | --- |
-| `spdif_debug.v` | 所有 observation 集中於此：spdif_out 解碼比對、interval monitor、channel packing（**10 channels**）；跨域欄位經 `cdc_snapshot`（source 端 snapshot + toggle） |
+| `spdif_debug.v` | 所有 observation 集中於此：spdif_out 解碼比對、interval monitor、channel packing（**12 channels**）；跨域欄位經 `cdc_snapshot`（source 端 snapshot + toggle） |
 | `cdc_snapshot.v` | 原子 multi-bit CDC：source 端 `if(din!=snap) snap<=din; toggle<=~toggle`，dst 端 2FF toggle 後取 snapshot；取代逐 bit 2FF |
 | `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（spdif_out，debug/reference 用）；`spdif_pre`（Z/X/Y）已解出但未上 JTAG，保留供 probing |
-| `jtag_debug.v` | ECP5 JTAGG ER1/ER2 debug port，`CHANNELS=12` |
+| `ecp5_jtagg_debug.v` / `ecp5_jtagg_ila.v` / `datapath_ila_bram.v` | ecp5-JTAGG：JTAGG ER1/ER2 debug port + BRAM ILA（512×32，trigger=underrun，burst 讀出），probe `CHANNELS=12` + ILA ch12–14 |
 | `jitter_mon.v` | spdif_out / b1 edge-interval 統計 |
 
 （舊 `sync_2ff.v` 已刪除：最後四個實例被 `cdc_snapshot` 取代。）
@@ -144,7 +144,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | `tb_i2s_spdif_fifo.v` | **板級路徑整合 TB**（`make sim_board`）：獨立 BCLK 域灌 16-bit I2S，經 FIFO/PEQ/SPDIF；驗 L/R 路由、聲道順序、BMC 邊界、preamble、parity、V/U 與 underrun 接線 |
 | `tb_audio_passthrough.v` | **端到端音訊合約 TB**（`make sim_passthrough`）：X/Z 哨兵（critical 控制線不得為 unknown）、FIFO 讀指標必須前進、X/Y preamble 成對、decoded payload 不得為零、level 不得釘全滿。針對「合法但靜音 S/PDIF」bug class（2026-12-07） |
 | `tb_cdc_snapshot.v` | `cdc_snapshot` 單元 TB（`make sim_cdc`）：多 bit 來回不撕裂 |
-| `tb_p3_24bit_capture.v` | P3-2(B) 24-bit 進 PEQ（`make sim_p3_2a`）：24-bit I2S → 24-bit FIFO → 24-bit PEQ → PEQ 後截 16-bit → 輸出 16-bit + gain 224 |
+| `tb_p3_24bit_capture.v` | P3-2(A) 24-bit capture（`make sim_p3_2a`）：24-bit I2S → top-16 → PEQ → 輸出仍 16-bit + gain 224 |
 | `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
 | `tb_jitter_mon.v` | `jitter_mon` 的仿真 testbench |
 | `replay_tb.v` | 文字檔回放至板級音訊路徑並輸出 VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
@@ -161,7 +161,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 | 檔案 | 用途 |
 | --- | --- |
 | `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
-| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read、auto-rotate burst、ER1 串流 `read_stream`／管線化 `read_stream_pipe`） |
+| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read 與 auto-rotate burst） |
 | `Makefile` | `make lint`、仿真、板級 synth / build / flash / sram |
 | `pins_i5.lpf` | i5 腳位約束（見下） |
 
@@ -242,13 +242,9 @@ spdif_debug（snapshot-CDC 到 mclk）→ jtag_debug（JTAGG hard primitive，
 `CORE_CLK_DIV = 4`：core clk = MCLK/4 ≈ 5.6 MHz = 128 × Fs，符合 IP 需求。
 若 MCLK 不是 512 × Fs，修改 `rtl/top_i2s_spdif.v` 的 `CORE_CLK_DIV`（1 / 2 / 4）。
 
-24-bit 路徑（P3-2A → P3-2B，board 已啟用 `AUDIO_WIDTH=24`）：i2s_rx 擷取
-每 slot 前 24 bits，FIFO 以 25-bit word（`{ch, sample24}`）帶未截斷樣本，
-PEQ 全程 24-bit 運算；**PEQ 之後**才 round-to-nearest 取 16-bit 進
-`spdif_tx`（輸出仍 16-bit + gain 224）。16-bit 來源位元級相容（以
-`{data, 8'b0}` MSB-aligned 進 PEQ）。`make sim_p3_2a`（capture/FIFO/TX
-結構）、`make sim_peq`（24-bit biquad/立體聲）驗證。S/PDIF 輸出仍是
-16-bit payload；接收端 YM3623B 也只用 16 bits。
+24-bit capture（P3-2A，選配）：`i2s_spdif_fifo` 支援 `AUDIO_WIDTH=24`
+（top-16 進 PEQ，輸出仍 16-bit + gain 224；board 目前維持 16-bit，
+`make sim_p3_2a` 驗證）。**不是 24-bit 輸出**；需真 24-bit 來源才可開。
 
 > 曾有 `b1` / `d2` 對調的錯誤，導致 `lr_edge` 每週期成立、`SPDIF_OUT` 變成
 > 0x5555/0xAAAA 交替波形；現已修正。
@@ -278,7 +274,10 @@ unchanged by this rename.
 ```sh
 cd i2s_spdif
 make lint           # verilator --lint-only -Wall -DSIM（non-fail，目前 0 warning）
-make sim            # 完整套件（9 項，見下）；失敗會非零 exit，勿用 pipe 吃掉 exit code
+make sim            # 主套件；失敗會非零 exit，勿用 pipe 吃掉 exit code
+make sim_ila        # ILA sample 介面 + BRAM ILA（邊界/隨機/guard）
+make sim_jtag       # ecp5_jtagg_debug + ecp5_jtagg_ila 整合 TB
+make check-vendor   # 驗證 vendored ecp5-JTAGG 檔案與 ../ecp5-JTAGG 一致
 make sim_board      # board-path 整合 TB（L/R、順序、rd_und）
 make sim_passthrough # 端到端音訊合約：X/Z 哨兵、rd_ptr 前進、payload 不為零
 make sim_i2s_rx     # I2S receiver 已知樣本測試
@@ -316,13 +315,20 @@ Bitstream 預設以 `ecppack --compress --freq 38.8` 打包：
 確認後才算驗證；一般 `make sram` 的 JTAG 載入不驗證 SPI flash 開機路徑。
 
 CI（`.github/workflows/ci.yml`）：裝 iverilog + verilator，
-先 `make lint`（non-fail，只報 warning 數）再 `make -B sim`；不含
-synth/P&R，不碰 `pins_i5.lpf`。
+先 `make lint`（non-fail，只報 warning 數，目前 0）再
+`make -B sim sim_ila sim_peq sim_clkmon sim_jitter`（共 33 項 PASS）；
+不含 synth/P&R，不碰 `pins_i5.lpf`。
+
+**Vendored 檔案**：`rtl/ecp5_jtagg_*.v`、`rtl/datapath_ila_bram.v`、
+`tb/tb_ecp5_jtagg_*.v`、`tb/tb_datapath_ila_bram_*.v`、
+`tb/jtag_tap_model.vh`、`host/{dirtyjtag,jtag_common,ila_read}.py`
+來自 ecp5-JTAGG repo（source of truth）。先在那邊改、再複製過來，
+`make check-vendor` 驗證兩邊一致（sibling checkout 不存在時跳過）。
 
 ## JTAG debug
 
-`rtl/jtag_debug.v` 使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO，
-`CHANNELS=12`（ER2 帶 7-bit index，硬體上限 128 ch）。所有 observation 集中在 `rtl/spdif_debug.v`；跨域欄位先經
+`rtl/ecp5_jtagg_ila.v`（ecp5-JTAGG）使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO，
+probe `CHANNELS=12` + ILA 三個 channel（ER2 帶 7-bit index，硬體上限 128 ch）。所有 observation 集中在 `rtl/spdif_debug.v`；跨域欄位先經
 `cdc_snapshot`（source 端 snapshot + toggle handshake）同步到 `mclk` 才打包，
 多 bit channel 不會撕裂。**monotonic 計數器仍建議讀兩次比對**。
 ER2 的 8-bit bit counter 修正後，`select_channel()` 可穩定選到 ch0–ch9；
@@ -342,6 +348,9 @@ ch0 仍是 TAP reset 後的 ER1 預設頻道。
 | ch9 | `{F2, 4'h0, fifo_level[11:0], 8'h00}`：目前佔用量 |
 | ch10 | `{F3, wr_gap_sat[7:0], wr_gap_max[15:0]}`：寫端 word gap（音源斷流偵測） |
 | ch11 | `{F4, peq_clip_cnt[23:0]}`：自由跑的 PEQ clip 事件計數（不受 4-bit 飽和限制） |
+| ch12 | ILA_STATUS `{A6, frozen, triggered, 6'd0, capture_len[15:0]}`；讀取的 Capture-DR 邊緣 rewind ILA 讀指標 |
+| ch13 | ILA_DATA：一次 ER1 長 scan 拉 `capture_len*32` bit（每 subframe 一筆 `{flags, sf_data_tx}`，trigger=underrun，pre 384 + post 128）；host 用 `host/ila_read.py` |
+| ch14 | ILA_STATUS2 `{A7, trig_offset[15:0], 8'd0}`：trigger 在視窗中的位置 |
 
 Headroom 三個訊號互補：`in_clip`（ch1，輸入過載）、`peq_clip`（ch5，
 PEQ 內部飽和）、`out_clip`（ch1，gain 後 full-scale；gain<1 時抓不到
@@ -358,41 +367,8 @@ Update-DR 後 +1、wrap 回 0；任何其他 ER2 寫入回到手動模式、TAP 
 `host/jtagg_bench.py --mode ab --seconds 60`）：333 → 993 sweeps/s
 （2.98×，12 round trips/sweep → 4），正確性閘門（ch11 clip_cnt 單調、
 ch8 min≤max、tag/簽名 miss 率）與 legacy 完全相同。RTL 行為由
-`tb_jtag_debug`（行為級 TAP + JTAGG pin model，`make sim_jtag`）覆蓋：
-手動選台、enable/wrap、TAP reset 回手動、`er2_in[7]` self-clear。
-
-**ER1 串流 + USB 管線化（2026-12-11，取代上面的舊讀速數字）**：
-auto-rotate 模式下，RTL 在 Shift-DR **每滿 32 bit** 就以 `er1_cnt` 預載下一個
-channel 的 `probe_sync` 字（第 32 個 shift edge），因此不必每字回到
-Update-DR，一個 Shift-DR 可連續讀 N 個字。host 端兩種用法：
-
-- `read_stream(e, 11)`：單一封包讀 11 字（62B，含 RTI→Shift-DR 導航與退出）。
-- `read_stream_pipe(e, 12, depth=2)`：TAP 跨封包留在 Shift-DR，每包 12 字
-  （53B，正好一次完整掃描），並先把 2 個 OUT 封包排進 adapter 再收 2 個 IN；
-  `depth=1` 可關掉管線化做 A/B。
-
-實測（2026-12-11，同一塊板；legacy/pipe 來自同一次
-`--mode ab-pipe --seconds 15`，stream 來自 `--mode ab-stream --seconds 15`）：
-
-| 模式 | reads/s | 12-ch 全掃/s | 相對 legacy |
-| --- | ---: | ---: | ---: |
-| legacy（每 channel 一封包） | 4007 | 333.9 | 1.00× |
-| stream（11 字/包，回到 RTI） | 32664 | 2722 | 8.16× |
-| pipe（12 字/包＋depth=2） | 48037 | 4003 | **11.99×** |
-
-`pipe` 的位置驗證（12 字 = 一個完整掃描，任何掉包或失鎖都會讓 `order_bad`
-上升）在 30 s / 1.44M 字、以及 60 s soak / 2.88M 字（240k 次掃描）都是
-`order_bad=0, errors=0`。`--depth 1` 同條件為 35998 reads/s（9.0×），
-證明增益來自管線化；TCK 6 MHz 以上完全飽和（8/12/16 MHz 同為 33k reads/s），
-瓶頸是每封包約 200 µs 的 USB 往返。`depth≥3` 會讓 adapter 回
-`USBError 84 (Overflow)`，故上限固定 2。
-
-切回一般模式請用 `stream_close(e)`（TAP 由 Shift-DR 回 RTI）；`read32`、
-`read_stream`、`read32_burst` 內部都會自動呼叫。`pipe` 模式的正確性閘門與
-legacy 相同；ch10 在沒有 BCLK 時固定為 0，因此 `tears≈reads/12`（legacy
-也一樣），不是資料損壞。舊 adapter 若被中斷的實驗卡住，`reset_device()` 後
-重開即可；`DirtyJTAG.__init__` 現在會先 drain EP_IN 殘留 byte，避免把上一
-個 session 的回應誤認成 CMD_INFO。
+`tb_ecp5_jtagg_debug` + `tb_ecp5_jtagg_ila`（行為級 TAP + JTAGG pin model，`make sim_jtag`）覆蓋：
+手動選台、enable/wrap、TAP reset 回手動、`er2_in[7]` self-clear、ILA capture→burst 讀出。
 
 `spdif_mismatch` 是「pad 解出的 audio ≠ `spdif_tx` 實際打包的 audio」的
 8-bit saturating 計數；`spdif_unlock` 是 decoder lock 後再掉 lock 的次數。
@@ -542,10 +518,9 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
 - PEQ 係數固定在 44.1 kHz 設計點；餵 48 kHz 時中心頻率會變成
   `1 kHz × 48/44.1 ≈ 1.09 kHz`（P3-1，未做）。要支援其他取樣率需重算
   係數（可做係數 bank 或 Fs detect）。
-- 24-bit 路徑已做到「PEQ 前全程 24-bit、PEQ 後才截 16-bit」（P3-2B，
-  board `AUDIO_WIDTH=24`）；S/PDIF 輸出仍為 16-bit payload（接收端
-  YM3623B 只用 16 bits）。PEQ 係數固定 44.1 kHz（P3-1）與 24-bit 位寬
-  無關。
+- 24-bit 路徑只有 capture（top-16 進 PEQ，輸出仍 16-bit；P3-2A）；
+  真 24-bit 輸出需加寬 PEQ（P3-2B，未做）。board 維持 `AUDIO_WIDTH=16`，
+  24-bit 需真 24-bit 來源。
 - `CHANNEL_FROM_SAMPLE=1` 下，`spdif_tx` 的自由 `channel` 計數器只供舊版
   encoder crosscheck 的 `CHANNEL_FROM_SAMPLE=0` 參考模式使用。
 - 新 pinmap（K18/T18/R17/M17）已完成 FPGA 建置、SRAM/flash 載入及 JTAG
@@ -572,7 +547,7 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
   板上的 flash 可隨時用 `make flash` 重建；回退到任一 commit：
   `git checkout <sha> -- i2s_spdif/rtl i2s_spdif/pins_i5.lpf && make -B build && make flash`。
 - Debug 碼清單（保留未刪，見 commit `928241a`）：`spdif_debug` /
-  `jtag_debug` / `spdif_rx_probe` / `jitter_mon` / `i2s_input_mon` /
+  `ecp5_jtagg_debug` / `spdif_rx_probe` / `jitter_mon` / `i2s_input_mon` /
   `cdc_snapshot`、所有 `dbg_*` port、clip/underrun/level telemetry、
   `spdif_pre`、encoder crosscheck 使用的自由 `channel` 計數器。
 

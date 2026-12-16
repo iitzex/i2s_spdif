@@ -12,7 +12,7 @@ wall-clock event timeline for correlation with what the listener hears:
   FIFO level (ch9): out-of-band reads
 
 Known observation artifact (do NOT misread as a FIFO fault): the JTAGG
-probe bus in jtag_debug.v uses per-bit 2FF with no cross-bit atomicity.
+probe bus in ecp5_jtagg_debug.v uses per-bit 2FF with no cross-bit atomicity.
 A fast-changing probe value (FIFO level oscillates 1023<->1024 every
 ~354 ns) is occasionally captured torn, producing impossible single
 samples (level 0/256/320/767/1718/1727 -- power-of-2 error patterns)
