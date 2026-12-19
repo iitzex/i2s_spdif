@@ -34,8 +34,11 @@ def read_decoded(jtag, channel):
         raise RuntimeError("JTAG read failed on channel %d" % channel)
     d = decode(channel, value)
     if d is None:
-        raise RuntimeError("JTAG channel %d signature mismatch: %08X"
-                           % (channel, value))
+        # Signature mismatch: channel not in this build OR its source clock
+        # is stopped (e.g. ch10 packs a BCLK-domain cdc_snapshot; with no
+        # I2S source BCLK never ticks and even the tag reads 0).  Treat as
+        # absent, not a transport error -- the poll loop must keep running.
+        return None, jtag
     return d, jtag
 
 
@@ -48,7 +51,15 @@ def connect(khz):
 def snapshot(jtag, optional_ok):
     values = {}
     for channel in CORE_CHANNELS:
-        values[channel], jtag = read_decoded(jtag, channel)
+        d, jtag = read_decoded(jtag, channel)
+        if d is None:
+            if optional_ok.get(channel, True):
+                print("note: ch%d not decodable (absent or source clock "
+                      "stopped); omitted" % channel, flush=True)
+            optional_ok[channel] = False
+        else:
+            optional_ok[channel] = True
+            values[channel] = d
 
     # Optional channels: absent in builds without ref_stability_mon. A
     # signature mismatch means "not in this build", NOT a transport error.
@@ -64,6 +75,14 @@ def snapshot(jtag, optional_ok):
                   flush=True)
         else:
             values[channel] = d
+
+    missing = [ch for ch in CORE_CHANNELS if ch not in values]
+    if missing:
+        # No-source / partial state: report it and skip the counter line
+        # instead of KeyError-ing (fixed 2026-12-19).
+        return ("%s state=NOSOURCE ch_absent=%s"
+                % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                   missing), jtag)
 
     ch0 = values[0]
     ch1 = values[1]
@@ -125,7 +144,15 @@ def snapshot(jtag, optional_ok):
                clip_now,
                clip_raw))
 
-    if 12 in values and 13 in values:
+    # Optional ch12/ch13 telemetry: gate on FIELD presence, not channel
+    # presence.  Builds before P3-1 packed ref_stability_mon here (F5/F6,
+    # "edges"/"gates"); current builds pack fs_detect (F7) / MEASURE tone
+    # (F8) at the same indices, which decode fine but have different keys.
+    # A bare channel check caused KeyError('edges') every poll (fixed
+    # 2026-12-19); now the clk_* fields are only printed when both exist,
+    # and an fs_detect ch12 is reported as fs_hz/bank instead.
+    if 12 in values and 13 in values and "edges" in values[12] \
+            and "gates" in values[13]:
         # Source MCLK frequency/stability vs the independent 25 MHz
         # oscillator. Absolute ppm is relative to CLK25's own (unnominal)
         # 25 MHz.
@@ -142,6 +169,10 @@ def snapshot(jtag, optional_ok):
                  "clk_spread=%d clk_spread_ppm=%.1f clk_gates=%d"
                  % (clk_edges, clk_mhz, clk_ppm,
                     clk_spread, clk_spread_ppm, clk_gate_cnt))
+    elif 12 in values and "fs_hz" in values[12]:
+        line += (" fs_hz=%s bank=%d det=%d"
+                 % (values[12]["fs_hz"], values[12]["bank"],
+                    values[12]["detected"]))
 
     return line, jtag
 
