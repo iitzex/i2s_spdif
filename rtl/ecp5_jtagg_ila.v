@@ -73,6 +73,7 @@ module ecp5_jtagg_ila #(
     wire        er1_shift;
     wire        er2_commit;
     wire [6:0]  er2_wdata;
+    wire        er2_wr_toggle;   // one toggle per ER2 write (jtck shim)
 
     // ---- ER2-reserved control write (software-selectable trigger) ---------
     // ER2 write values with bits[6:4] == 3'b111 (0x70..0x77) never collide
@@ -230,21 +231,22 @@ module ecp5_jtagg_ila #(
         .er1_stream_en(stream_on),
         .er1_stream_bit(shift_reg[0]),
         .er2_commit(er2_commit),
-        .er2_wdata(er2_wdata)
+        .er2_wdata(er2_wdata),
+        .er2_wr_toggle(er2_wr_toggle)
     );
     // ---- runtime PEQ coefficient loader (P5.2) -----------------------------
-    // jtck-domain shift/decode + core-domain atomic copy; see
-    // rtl/peq_coef_load.v for the ER2 protocol.  Instantiated HERE so the
-    // jtck-clocked FFs sit next to the JTAGG primitive (2026-12-19: when it
-    // lived in peq_stereo, far from the JTAGG, the ER2 channel-select
-    // writes stopped committing).
+    // ALL state lives in the core_clk domain; the jtck side is only the
+    // toggle shim in ecp5_jtagg_debug.  See peq_coef_load.v for the ER2
+    // protocol and the crossing contract.  (History: when the loader held
+    // ~500 jtck-clocked FFs it had to sit next to the JTAGG or the ER2
+    // channel selects stopped committing -- the 2026-12-19 redesign moved
+    // the state to core_clk so placement no longer matters.)
     /* verilator lint_off PINCONNECTEMPTY */
     peq_coef_load #(
         .N_BITS(480)
     ) u_coef_load (
-        .jclk(jtck),
-        .er2_commit(er2_commit),
-        .er2_wdata(er2_wdata),
+        .wr_toggle(er2_wr_toggle),
+        .wr_data(er2_wdata),
         .clk(clk),
         .reset_n(reset_n),
         .engine_busy(engine_busy),

@@ -131,6 +131,35 @@
         end
     endtask
 
+    // dr_write8 with the Update-DR state held for `hold` extra TCK cycles:
+    // models the dirtyJTAG fast path stretching JUPDATE across 2+ JTCK
+    // edges.  The DUT must still commit exactly once per write.
+    task dr_write8_stretch(input [7:0] v, input integer hold);
+        integer k;
+        begin
+            tck(1'b1, 1'b0);  // RTI -> Select-DR
+            tck(1'b0, 1'b0);  // Select-DR -> Capture-DR
+            tck(1'b0, 1'b0);  // capture edge: Capture-DR -> Shift-DR
+            for (k = 0; k < 7; k = k + 1)
+                tck(1'b0, v[k]);
+            tck(1'b1, v[7]);  // last bit + Exit1-DR
+            repeat (hold) begin
+                state = UPDATE_DR;   // hold Update-DR (tms=0 alone would leave)
+                tck(1'b0, 1'b0);     // DUT samples jupdate=1 every cycle
+            end
+            tck(1'b0, 1'b0);         // -> Run-Test/Idle
+        end
+    endtask
+
+    // idle TCK cycles in Run-Test/Idle: lets one-commit-per-write side
+    // effects (e.g. the er2_wr_toggle shim) settle before a TB checks them
+    task idle_tcks(input integer n);
+        integer k;
+        begin
+            for (k = 0; k < n; k = k + 1) tck(1'b0, 1'b0);
+        end
+    endtask
+
     task dr_read8(output [7:0] v);
         integer k;
         begin

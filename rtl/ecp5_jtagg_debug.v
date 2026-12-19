@@ -48,7 +48,14 @@ module ecp5_jtagg_debug #(
     // ER2 write observation (used by ecp5_jtagg_ila for reserved-index
     // control writes; the channel state machine itself is unchanged):
     output wire        er2_commit,      // pulse: an ER2 write committed
-    output wire [6:0]  er2_wdata        // committed 7-bit payload
+    output wire [6:0]  er2_wdata,       // committed 7-bit payload
+    // toggle handoff to core-clock consumers (peq_coef_load): flips EXACTLY
+    // once per committed ER2 write.  Keep the jtck-clocked fabric load small
+    // and next to the JTAGG: JTDI/JUPDATE/JCE2 are registered JTAGG outputs,
+    // and same-posedge sampling of them is a hold-critical path nextpnr does
+    // not analyze (a ~500-FF loader distributed across the fabric once
+    // stopped ER2 channel selects from committing entirely).
+    output wire        er2_wr_toggle    // one toggle per ER2 write
 );
 
 `ifdef SIM
@@ -182,6 +189,30 @@ module ecp5_jtagg_debug #(
     assign er2_commit = er2_commit_r;
     // er2_in[6:0] is stable at the commit edge (only bit7 self-clears).
     assign er2_wdata  = er2_in[6:0];
+
+    // ---- toggle handoff shim (jtck domain, 2 FFs, next to the JTAGG) ------
+    // er2_commit is a LEVEL stretched across the whole Update-DR state (the
+    // fast path can hold it over 2+ JTCK edges); edge-detect it so each ER2
+    // write toggles EXACTLY ONCE.  The core-clock consumer (peq_coef_load)
+    // double-synchronizes er2_wr_toggle and samples er2_wdata on the edge;
+    // er2_wdata is stable throughout (see the crossing contract in
+    // peq_coef_load.v).
+    /* verilator lint_off PROCASSINIT */
+    reg ev_toggle   = 1'b0;
+    reg ev_commit_d = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+
+    always @(posedge jtck or negedge jrstn) begin
+        if (!jrstn) begin
+            ev_toggle   <= 1'b0;
+            ev_commit_d <= 1'b0;
+        end else begin
+            ev_commit_d <= er2_commit;
+            if (er2_commit && !ev_commit_d)
+                ev_toggle <= ~ev_toggle;
+        end
+    end
+    assign er2_wr_toggle = ev_toggle;
 
     always @(posedge jtck or negedge jrstn) begin
         if (!jrstn) begin

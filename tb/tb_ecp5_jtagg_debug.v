@@ -8,6 +8,9 @@
 //   3. auto reads return channels 0..11 in order, then wrap
 //   4. TAP reset leaves manual mode, channel 0
 //   5. manual select still works after auto mode
+//   6. er2_wr_toggle shim: one toggle per ER2 write, zero on ER1 reads,
+//      and a stretched Update-DR (the fast path holds JUPDATE over 2+ JTCK
+//      edges) still toggles exactly once
 // ----------------------------------------------------------------------------
 `timescale 1ns / 1ps
 
@@ -92,6 +95,52 @@ module tb_ecp5_jtagg_debug;
         ir_load(IR_ER1);
         dr_read32(v32);
         expect32(v32, expected_ch(5), "manual ch5 after auto");
+
+        // 6. er2_wr_toggle shim: EXACTLY one toggle per committed ER2 write
+        //    (the JUPDATE level may stretch across 2+ JTCK edges on the real
+        //    fast path; a level-fed toggle would flip multiple times and the
+        //    loader would double-shift / double-commit)
+        begin
+            reg t_before;
+            t_before = dut.ev_toggle;
+
+            // 6a. plain ER1 read: no ER2 commit, no toggle
+            ir_load(IR_ER1);
+            dr_read32(v32);
+            if (dut.ev_toggle !== t_before) begin
+                $display("FAIL toggle: ER1 read changed er2_wr_toggle");
+                errors = errors + 1;
+            end else $display("pass toggle: ER1 read leaves toggle alone");
+
+            // 6b. normal ER2 write: exactly one toggle
+            // (the shim flips at the posedge AFTER the commit posedge, so
+            // idle a few TCKs before checking)
+            ir_load(IR_ER2);
+            dr_write8(8'h80 | 8'd2);
+            idle_tcks(3);
+            if (dut.ev_toggle === t_before) begin
+                $display("FAIL toggle: ER2 write did not toggle");
+                errors = errors + 1;
+            end else if (dut.ev_toggle !== ~t_before) begin
+                $display("FAIL toggle: ER2 write toggled more than once");
+                errors = errors + 1;
+            end else $display("pass toggle: ER2 write toggles exactly once");
+
+            // 6c. stretched Update-DR (fast path): still exactly one toggle
+            t_before = dut.ev_toggle;
+            ir_load(IR_ER2);
+            dr_write8_stretch(8'h80 | 8'd7, 3);
+            idle_tcks(3);
+            if (dut.ev_toggle !== ~t_before) begin
+                $display("FAIL toggle: stretched update did not toggle exactly once");
+                errors = errors + 1;
+            end else $display("pass toggle: stretched Update-DR toggles exactly once");
+
+            // sanity: the stretched write still selected ch7
+            ir_load(IR_ER1);
+            dr_read32(v32);
+            expect32(v32, expected_ch(7), "stretched update selects ch7");
+        end
 
         if (errors == 0) $display("RESULT: PASS ecp5_jtagg_debug");
         else             $display("RESULT: FAIL ecp5_jtagg_debug (%d)", errors);
