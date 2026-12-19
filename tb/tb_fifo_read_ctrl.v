@@ -146,8 +146,10 @@ module tb_fifo_read_ctrl;
 
         if (errors == 0)
             $display("RESULT: PASS fifo_read_ctrl (level-prefill/underrun/telemetry)");
-        else
+        else begin
             $display("RESULT: FAIL fifo_read_ctrl errors=%0d", errors);
+            $fatal(1, "tb_fifo_read_ctrl failed");
+        end
         $finish;
     end
 endmodule

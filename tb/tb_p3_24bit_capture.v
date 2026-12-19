@@ -42,7 +42,10 @@ module tb_p3_24bit_capture;
         if(dut.u_tx.VOLUME_GAIN_Q8!=224)begin $display("ERR gain %0d",dut.u_tx.VOLUME_GAIN_Q8);errs=errs+1;end
         if($bits(dut.u_tx.sample_in)!=16)begin $display("ERR tx sample_in width %0d",$bits(dut.u_tx.sample_in));errs=errs+1;end
         if(errs==0)$display("RESULT: PASS P3-2B 24bit-through-PEQ + post-PEQ 16bit + gain224");
-        else $display("RESULT: FAIL %0d",errs);
+        else begin
+            $display("RESULT: FAIL %0d",errs);
+            $fatal(1, "tb_p3_24bit_capture failed");
+        end
         $finish; end
 endmodule
 `default_nettype wire

@@ -222,14 +222,16 @@ module tb_datapath_ila_bram_params;
 
         if (errors == 0)
             $display("RESULT: PASS datapath_ila_bram_params");
-        else
+        else begin
             $display("RESULT: FAIL datapath_ila_bram_params errors=%0d", errors);
+            $fatal(1, "tb_datapath_ila_bram_params failed");
+        end
         $finish;
     end
 
     initial begin
         #200000;
         $display("RESULT: FAIL datapath_ila_bram_params timeout");
-        $finish;
+        $fatal(1, "tb_datapath_ila_bram_params failed");
     end
 endmodule

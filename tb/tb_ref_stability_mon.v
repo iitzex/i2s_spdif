@@ -117,15 +117,17 @@ module tb_ref_stability_mon;
 
         if (errors == 0)
             $display("RESULT: PASS ref_stability_mon (frequency, step, dropout)");
-        else
+        else begin
             $display("RESULT: FAIL ref_stability_mon (%0d errors)", errors);
+            $fatal(1, "tb_ref_stability_mon failed");
+        end
         $finish;
     end
 
     initial begin
         wait_ref(200 * GATE);
         $display("RESULT: FAIL timeout");
-        $finish;
+        $fatal(1, "tb_ref_stability_mon failed");
     end
 
 endmodule

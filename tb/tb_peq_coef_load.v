@@ -327,15 +327,17 @@ module tb_peq_coef_load;
 
         if (errors == 0)
             $display("RESULT: PASS peq_coef_load");
-        else
+        else begin
             $display("RESULT: FAIL peq_coef_load (%0d)", errors);
+            $fatal(1, "tb_peq_coef_load failed");
+        end
         $finish;
     end
 
     initial begin
         #20000000;
         $display("RESULT: FAIL peq_coef_load (timeout)");
-        $finish;
+        $fatal(1, "tb_peq_coef_load failed");
     end
 
 endmodule

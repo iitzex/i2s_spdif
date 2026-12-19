@@ -153,15 +153,17 @@ module tb_spdif_debug;
 
         if (errors == 0)
             $display("RESULT: PASS spdif_got=%0d mismatch=%0d", spdif_got, dut.spdif_mismatch);
-        else
+        else begin
             $display("RESULT: FAIL errors=%0d", errors);
+            $fatal(1, "tb_spdif_debug failed");
+        end
         $finish;
     end
 
     initial begin
         repeat (200000) @(posedge mclk);
         $display("RESULT: FAIL timeout spdif_got=%0d", spdif_got);
-        $finish;
+        $fatal(1, "tb_spdif_debug failed");
     end
 
 endmodule

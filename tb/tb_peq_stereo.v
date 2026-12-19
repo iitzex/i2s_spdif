@@ -233,8 +233,10 @@ module tb_peq_stereo;
 
         if (errors == 0)
             $display("RESULT: PASS peq_stereo (per-channel rate/isolation)");
-        else
+        else begin
             $display("RESULT: FAIL peq_stereo errors=%0d", errors);
+            $fatal(1, "tb_peq_stereo failed");
+        end
         $finish;
     end
 endmodule

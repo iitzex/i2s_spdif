@@ -400,14 +400,16 @@ module tb_datapath_ila_bram;
 
         if (errors == 0)
             $display("RESULT: PASS datapath_ila_bram");
-        else
+        else begin
             $display("RESULT: FAIL datapath_ila_bram errors=%0d", errors);
+            $fatal(1, "tb_datapath_ila_bram failed");
+        end
         $finish;
     end
 
     initial begin
         #200000;
         $display("RESULT: FAIL datapath_ila_bram timeout");
-        $finish;
+        $fatal(1, "tb_datapath_ila_bram failed");
     end
 endmodule

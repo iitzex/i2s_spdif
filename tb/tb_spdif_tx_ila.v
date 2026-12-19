@@ -117,8 +117,10 @@ module tb_spdif_tx_ila;
 
         if (errors == 0)
             $display("RESULT: PASS spdif_tx_ila full28 observation");
-        else
+        else begin
             $display("RESULT: FAIL spdif_tx_ila errors=%0d", errors);
+            $fatal(1, "tb_spdif_tx_ila failed");
+        end
         $finish;
     end
 

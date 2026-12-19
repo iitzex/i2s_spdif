@@ -76,8 +76,10 @@ module tb_i2s_rx;
         if (errors == 0)
             $display("RESULT: PASS i2s_rx known-pattern got=%0d samples=%h,%h,%h,%h",
                      got_n, got[1], got[2], got[3], got[4]);
-        else
+        else begin
             $display("RESULT: FAIL errors=%0d got_n=%0d", errors, got_n);
+            $fatal(1, "tb_i2s_rx failed");
+        end
         $finish;
     end
 endmodule

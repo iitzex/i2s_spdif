@@ -238,16 +238,18 @@ module tb_spdif_crosscheck;
         if (errors == 0)
             $display("RESULT: PASS crosscheck width=%0d delay=%0d subframes=%0d",
                      WIDTH, DELAY, CHECK);
-        else
+        else begin
             $display("RESULT: FAIL errors=%0d width=%0d delay=%0d",
                      errors, WIDTH, DELAY);
+            $fatal(1, "tb_spdif_crosscheck failed");
+        end
         $finish;
     end
 
     initial begin
         repeat (20000000) @(posedge rx_clk);
         $display("RESULT: FAIL timeout gold=%0d cand=%0d", gold_n, cand_n);
-        $finish;
+        $fatal(1, "tb_spdif_crosscheck failed");
     end
 
 endmodule

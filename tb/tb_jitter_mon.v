@@ -169,8 +169,10 @@ module tb_jitter_mon;
 
         if (errors == 0)
             $display("RESULT: PASS jitter_mon (nominal + latched anomaly)");
-        else
+        else begin
             $display("RESULT: FAIL jitter_mon (%0d errors)", errors);
+            $fatal(1, "tb_jitter_mon failed");
+        end
         $finish;
     end
 

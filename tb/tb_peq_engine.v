@@ -250,15 +250,17 @@ module tb_peq_engine;
 
         if (errors == 0)
             $display("RESULT: PASS peq_engine");
-        else
+        else begin
             $display("RESULT: FAIL peq_engine (%0d)", errors);
+            $fatal(1, "tb_peq_engine failed");
+        end
         $finish;
     end
 
     initial begin
         #4000000;
         $display("RESULT: FAIL peq_engine (timeout)");
-        $finish;
+        $fatal(1, "tb_peq_engine failed");
     end
 
 endmodule

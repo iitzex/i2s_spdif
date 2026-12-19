@@ -138,8 +138,10 @@ module tb_i2s_input_mon;
 
         if (errors == 0)
             $display("RESULT: PASS i2s_input_mon (peak/clip/drop/jump/gap)");
-        else
+        else begin
             $display("RESULT: FAIL i2s_input_mon errors=%0d", errors);
+            $fatal(1, "tb_i2s_input_mon failed");
+        end
         $finish;
     end
 endmodule

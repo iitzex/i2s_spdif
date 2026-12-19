@@ -97,8 +97,10 @@ module tb_fs_detect;
 
         if (errors == 0)
             $display("RESULT: PASS fs_detect (lock/switch/hold/return)");
-        else
+        else begin
             $display("RESULT: FAIL fs_detect errors=%0d", errors);
+            $fatal(1, "tb_fs_detect failed");
+        end
         $finish;
     end
 endmodule

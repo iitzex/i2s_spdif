@@ -207,13 +207,16 @@ module tb_ecp5_jtagg_ila;
         expect32(v32[2:0], 3'd0, "src unchanged by channel select");
 
         if (errors == 0) $display("RESULT: PASS ecp5_jtagg_ila");
-        else             $display("RESULT: FAIL ecp5_jtagg_ila (%d)", errors);
+        else begin
+            $display("RESULT: FAIL ecp5_jtagg_ila (%d)", errors);
+            $fatal(1, "tb_ecp5_jtagg_ila failed");
+        end
         $finish;
     end
 
     initial begin
         #5000000;
         $display("RESULT: FAIL ecp5_jtagg_ila (timeout)");
-        $finish;
+        $fatal(1, "tb_ecp5_jtagg_ila failed");
     end
 endmodule

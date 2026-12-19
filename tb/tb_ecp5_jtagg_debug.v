@@ -179,7 +179,10 @@ module tb_ecp5_jtagg_debug;
         end
 
         if (errors == 0) $display("RESULT: PASS ecp5_jtagg_debug");
-        else             $display("RESULT: FAIL ecp5_jtagg_debug (%d)", errors);
+        else begin
+            $display("RESULT: FAIL ecp5_jtagg_debug (%d)", errors);
+            $fatal(1, "tb_ecp5_jtagg_debug failed");
+        end
         $finish;
     end
 

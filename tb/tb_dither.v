@@ -148,23 +148,23 @@ module tb_dither;
         if (n_d < 500) begin
             $display("ERROR too few decoded samples (dither path): %0d", n_d);
             $display("RESULT: FAIL dither");
-            $finish;
+            $fatal(1, "tb_dither failed");
         end
         if (cnt_other != 0) begin
             $display("ERROR dithered output left {128,129}: %0d outliers", cnt_other);
             $display("RESULT: FAIL dither");
-            $finish;
+            $fatal(1, "tb_dither failed");
         end
         if (cnt128 == 0 || cnt129 == 0) begin
             $display("ERROR dither inactive: 128:%0d 129:%0d (expected both)", cnt128, cnt129);
             $display("RESULT: FAIL dither");
-            $finish;
+            $fatal(1, "tb_dither failed");
         end
         if (n_n < 500 || n_nother != 0) begin
             $display("ERROR undithered path not constant 129: n=%0d other=%0d",
                      n_n, n_nother);
             $display("RESULT: FAIL dither");
-            $finish;
+            $fatal(1, "tb_dither failed");
         end
         $display("RESULT: PASS dither");
         $finish;
@@ -173,7 +173,7 @@ module tb_dither;
     initial begin
         #60000000;
         $display("RESULT: FAIL dither (timeout n_d=%0d n_n=%0d)", n_d, n_n);
-        $finish;
+        $fatal(1, "tb_dither failed");
     end
 
 endmodule

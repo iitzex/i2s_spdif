@@ -60,7 +60,10 @@ module tb_fifo_async;
         end
 
         if (errors == 0) $display("RESULT: PASS fifo_async N=%0d", N);
-        else             $display("RESULT: FAIL errors=%0d", errors);
+        else begin
+            $display("RESULT: FAIL errors=%0d", errors);
+            $fatal(1, "tb_fifo_async failed");
+        end
         $finish;
     end
 endmodule

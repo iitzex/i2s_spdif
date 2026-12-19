@@ -155,14 +155,16 @@ module tb_datapath_ila_bram_rand;
         if (errors == 0)
             $display("RESULT: PASS datapath_ila_bram_rand (%0d rounds DEPTH=%0d POST=%0d PRE=%0d seed=%0d)",
                      rounds, DEPTH, POST_LEN, PRE_MIN, seed0);
-        else
+        else begin
             $display("RESULT: FAIL datapath_ila_bram_rand errors=%0d", errors);
+            $fatal(1, "tb_datapath_ila_bram_rand failed");
+        end
         $finish;
     end
 
     initial begin
         #50000000;
         $display("RESULT: FAIL datapath_ila_bram_rand timeout");
-        $finish;
+        $fatal(1, "tb_datapath_ila_bram_rand failed");
     end
 endmodule

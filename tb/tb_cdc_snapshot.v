@@ -19,6 +19,7 @@ module tb_cdc_snapshot;
     drive(8'h3C); repeat(20)@(posedge dst); if(dout!==8'h3C)begin $display("ERR 3C got %h",dout);errs=errs+1;end
     drive(8'hFF); repeat(20)@(posedge dst); if(dout!==8'hFF)begin $display("ERR FF got %h",dout);errs=errs+1;end
     drive(8'h00); repeat(20)@(posedge dst); if(dout!==8'h00)begin $display("ERR 00 got %h",dout);errs=errs+1;end
-    if(errs==0)$display("RESULT: PASS cdc_snapshot atomic no-tear"); else $display("RESULT: FAIL %0d",errs);
+    if(errs==0)$display("RESULT: PASS cdc_snapshot atomic no-tear");
+    else begin $display("RESULT: FAIL %0d",errs); $fatal(1, "tb_cdc_snapshot failed"); end
     $finish; end
 endmodule

@@ -46,8 +46,10 @@ module tb_spdif_tx;
                 end
                 if (errors == 0)
                     $display("RESULT: PASS spdif_tx got=%0d pops=%0d sample=%h", got, pops, rx_sample);
-                else
+                else begin
                     $display("RESULT: FAIL errors=%0d", errors);
+                    $fatal(1, "tb_spdif_tx failed");
+                end
                 $finish;
             end
         end
@@ -60,6 +62,6 @@ module tb_spdif_tx;
         // Watchdog.
         repeat (5000) @(posedge clk);
         $display("RESULT: FAIL timeout got=%0d pops=%0d", got, pops);
-        $finish;
+        $fatal(1, "tb_spdif_tx failed");
     end
 endmodule
