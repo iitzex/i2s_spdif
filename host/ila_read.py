@@ -23,7 +23,7 @@ ILA_STATUS_MAGIC = 0xA6
 ILA_STATUS2_MAGIC = 0xA7
 
 
-def read_capture(e, channels):
+def read_capture(e, channels, slow=False):
     ch_status, ch_data, ch_status2 = channels, channels + 1, channels + 2
     status, e = jc.read32(e, ch_status)
     if status is None or (status >> 24) != ILA_STATUS_MAGIC:
@@ -41,6 +41,21 @@ def read_capture(e, channels):
           % (frozen, triggered, capture_len, trig_offset))
     if not frozen or capture_len == 0:
         return [], trig_offset, e
+    if slow:
+        # One 32-bit ER1 read per word.  The ILA advances its read pointer
+        # at every ILA_DATA Capture-DR, so sequential reads stream the
+        # window in order (status read above primed window[0] via rewind).
+        # This path is proven stable for tens of thousands of reads; the
+        # single-long-scan path below has twice killed the dirtyJTAG
+        # device mid-scan (2026-12-16, 2026-12-19).
+        words = []
+        for _ in range(capture_len):
+            w, e = jc.read32(e, ch_data)
+            if w is None:
+                raise RuntimeError("ILA_DATA read failed at word %d"
+                                   % len(words))
+            words.append(w)
+        return words, trig_offset, e
     # Rewind + prime window[0], then one long scan on ILA_DATA.
     _, e = jc.read32(e, ch_status)
     ok, e = jc.select(e, ch_data)
@@ -59,6 +74,9 @@ def main():
     ap.add_argument("--out", help="write CSV (index,word,trig marker)")
     ap.add_argument("--retries", type=int, default=2,
                     help="whole-capture retries on JTAG/transport errors")
+    ap.add_argument("--slow", action="store_true",
+                    help="read one 32-bit word per ER1 access instead of a "
+                         "single long scan (slower, transport-safe)")
     args = ap.parse_args()
 
     words = trig_offset = None
@@ -66,7 +84,8 @@ def main():
     for attempt in range(1, args.retries + 1):
         try:
             e = jc.open_jtag()
-            words, trig_offset, e = read_capture(e, args.channels)
+            words, trig_offset, e = read_capture(e, args.channels,
+                                                 slow=args.slow)
             break
         except Exception as exc:
             print("attempt %d/%d failed: %s" % (attempt, args.retries, exc),
