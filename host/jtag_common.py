@@ -495,6 +495,12 @@ def long_er1_scan(e, nbits):
     pkt += [0x00]                          # CMD_STOP
     e.jtag.write(pkt)
     rx = e.jtag.read(resp + 1)
+    # A short response means the USB transfer was cut mid-scan (device
+    # re-enum/cable hiccup); _unpack_bits would IndexError with no context.
+    if len(rx) < resp + 1:
+        raise RuntimeError(
+            "long_er1_scan: short response %d/%d bytes (%d-bit scan); "
+            "USB transport interrupted?" % (len(rx), resp + 1, nbits))
     value = _unpack_bits(rx[:resp], nbits - 1)
     if rx[-1]:
         value |= 1 << (nbits - 1)

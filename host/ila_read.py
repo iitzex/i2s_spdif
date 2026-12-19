@@ -57,9 +57,31 @@ def main():
     ap.add_argument("--channels", type=int, default=12,
                     help="user probe channels before the ILA channels")
     ap.add_argument("--out", help="write CSV (index,word,trig marker)")
+    ap.add_argument("--retries", type=int, default=2,
+                    help="whole-capture retries on JTAG/transport errors")
     args = ap.parse_args()
-    e = jc.open_jtag()
-    words, trig_offset, e = read_capture(e, args.channels)
+
+    words = trig_offset = None
+    e = None
+    for attempt in range(1, args.retries + 1):
+        try:
+            e = jc.open_jtag()
+            words, trig_offset, e = read_capture(e, args.channels)
+            break
+        except Exception as exc:
+            print("attempt %d/%d failed: %s" % (attempt, args.retries, exc),
+                  file=sys.stderr)
+            if e is not None:
+                try:
+                    e.close()
+                except Exception:
+                    pass
+            e = None
+    if words is None:
+        print("ERROR: capture readout failed after %d attempts"
+              % args.retries, file=sys.stderr)
+        return 1
+
     for i, w in enumerate(words):
         mark = " <-- trigger" if i == trig_offset else ""
         print("%4d %08x%s" % (i, w, mark))
