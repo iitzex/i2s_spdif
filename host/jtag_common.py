@@ -300,24 +300,34 @@ def select(e, channel):
     return False, e
 
 
-def write_er2(e, value):
+def write_er2(e, value, verify=True):
     """Raw ER2 write of `value` (7 bits; bit7 enable set internally).
 
-    Used for ecp5_jtagg_ila control writes (value 0x70..0x77).  The write
-    also lands in the channel register (readback clamps to ch0), so the
-    caller must select() a real channel before its next ER1 read.  Keeps
-    the deferred-verify bookkeeping consistent with read32().
-    Returns (ok, jtag).
+    Used for reserved-index control writes (ILA trigger source 0x70..0x77,
+    PEQ coefficient loader 0x6C..0x6F).  The write also lands in the channel
+    register (readback clamps to ch0), so the caller must select() a real
+    channel before its next ER1 read.  Keeps the deferred-verify bookkeeping
+    consistent with read32().  Returns (ok, jtag).
+
+    verify=False: fire the write once without the readback comparison.  This
+    is REQUIRED for count-framed data streams (e.g. coefficient images): a
+    data chunk equal to a command code (0x7F auto-rotate, ...) makes the
+    debug's channel readback differ from the payload by design, and the
+    default retry would RE-SEND the chunk -- shifting garbage into the
+    stream (count-based framing turns every commit into a data write).
     """
     value &= 0x7F
-    for _ in range(6):
+    attempts = 6 if verify else 1
+    for _ in range(attempts):
         try:
             rb = _pkt_select_verify(e.jtag, value)
             e._fast_sel = value
-            if (rb & 0x7F) != value:
+            if verify and (rb & 0x7F) != value:
                 raise RuntimeError("ER2 write verify: got %02X" % (rb & 0x7F,))
             return True, e
         except Exception:
+            if not verify:
+                return True, e          # sent; readback may be meaningless
             pass
         e = recover(e)
     return False, e

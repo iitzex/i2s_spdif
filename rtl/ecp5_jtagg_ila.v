@@ -47,7 +47,13 @@ module ecp5_jtagg_ila #(
     input  wire        trigger,     // trigger source 0 (default: underrun)
     input  wire        trig_alt,    // trigger source 1 (e.g. PEQ clip event)
     output wire        ila_triggered,
-    output wire        ila_frozen
+    output wire        ila_frozen,
+    // ER2 write observation for sibling loaders (PEQ coefficients): the
+    // reserved-index decoding lives in each consumer (ILA control owns
+    // 0x70-0x77; the PEQ loader owns 0x6D/0x6E/0x6F)
+    output wire        jclk_o,
+    output wire        er2_commit_o,
+    output wire [6:0]  er2_wdata_o
 );
 
     localparam [7:0] CH_STATUS  = CHANNELS[7:0];
@@ -218,6 +224,9 @@ module ecp5_jtagg_ila #(
         .er2_commit(er2_commit),
         .er2_wdata(er2_wdata)
     );
+    assign jclk_o       = jtck;
+    assign er2_commit_o = er2_commit;
+    assign er2_wdata_o  = er2_wdata;
 
     always @(posedge jtck) begin
         if (data_capture) begin

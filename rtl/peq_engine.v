@@ -53,7 +53,8 @@ module peq_engine #(
     output reg  signed [23:0] sample_out,
     output reg                sample_ch_out,
     output wire [3:0]         dbg_peq_clip, // max saturating count across channels
-    output wire               clip_ev       // one-cycle pulse: any band clipped
+    output wire               clip_ev,      // one-cycle pulse: any band clipped
+    output wire               busy          // mid-update (coefficients in use)
 );
 
     localparam integer QSHIFT = 15;
@@ -81,6 +82,8 @@ module peq_engine #(
     reg [2:0] band_cnt = 3'd0;          // band currently being processed
     reg       ch_reg   = 1'b0;          // channel of the word in flight
     /* verilator lint_on PROCASSINIT */
+
+    assign busy = (state != S_IDLE);
 
     // shared multiplier outputs (both channels, all bands, all selects)
     /* verilator lint_off PROCASSINIT */

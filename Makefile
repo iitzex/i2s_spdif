@@ -43,7 +43,7 @@ BOARD_SRC = rtl/spdif_tx.v rtl/datapath_ila_bram.v rtl/spdif_rx_probe.v rtl/$(TO
 	rtl/ecp5_jtagg_debug.v rtl/ecp5_jtagg_ila.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_input_mon.v \
 	rtl/i2s_activity_led.v rtl/dds_sweep.v \
-	rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v \
+	rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v rtl/peq_coef_load.v \
 	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v \
 	rtl/ref_stability_mon.v
 
@@ -88,7 +88,7 @@ sim_passthrough: $(BUILD)/$(PASS_BIN)
 
 $(BUILD)/$(PASS_BIN): $(PASS_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_engine.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
+	rtl/peq_engine.v rtl/peq_stereo.v rtl/peq_coef_load.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- Encoder cross-check: original golden vs spdif_tx ---------------------
@@ -182,8 +182,8 @@ sim_peq: $(BUILD)/$(PEQ_BIN) $(BUILD)/$(PEQ_STEREO_BIN)
 $(BUILD)/$(PEQ_BIN): $(PEQ_TB) rtl/peq_engine.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_TB) rtl/peq_engine.v
 
-$(BUILD)/$(PEQ_STEREO_BIN): $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_engine.v | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_engine.v
+$(BUILD)/$(PEQ_STEREO_BIN): $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_engine.v rtl/peq_coef_load.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_engine.v rtl/peq_coef_load.v
 
 # ---- board path helper unit checks -----------------------------------------
 INPUT_MON_BIN = tb_i2s_input_mon
@@ -232,7 +232,7 @@ sim_board: $(BUILD)/$(BOARD_BIN)
 
 $(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_engine.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
+	rtl/peq_engine.v rtl/peq_stereo.v rtl/peq_coef_load.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- Verilator lint (P2/P3 hygiene; non-fail, baseline is current count) ---
@@ -244,7 +244,7 @@ lint:
 	verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) || true
 	@verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) 2>&1 | grep -c '%Warning' | xargs -I{} echo "lint warnings: {}"
 
-test: lint sim sim_ila sim_peq sim_clkmon sim_jitter sim_fs sim_dds sim_dither
+test: lint sim sim_ila sim_peq sim_coef sim_clkmon sim_jitter sim_fs sim_dds sim_dither
 
 # ---- P3-2 (A) 24-bit capture -> top16 + PEQ + out16 + gain224 --------------
 P32_TB  = tb/tb_p3_24bit_capture.v
@@ -255,7 +255,7 @@ sim_p3_2a: $(BUILD)/$(P32_BIN)
 
 $(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_engine.v rtl/peq_stereo.v | $(BUILD)
+	rtl/peq_engine.v rtl/peq_stereo.v rtl/peq_coef_load.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- P3-1 Fs detection (44.1/48 kHz bank select) ---------------------------
@@ -282,13 +282,23 @@ DITHER_BIN = tb_dither
 sim_dither: $(BUILD)/$(DITHER_BIN)
 	$(VVP) $(BUILD)/$(DITHER_BIN)
 
+# ---- runtime PEQ coefficient loader (P5.2) ---------------------------------
+COEF_TB  = tb/tb_peq_coef_load.v
+COEF_BIN = tb_peq_coef_load
+
+sim_coef: $(BUILD)/$(COEF_BIN)
+	$(VVP) $(BUILD)/$(COEF_BIN)
+
+$(BUILD)/$(COEF_BIN): $(COEF_TB) rtl/peq_coef_load.v | $(BUILD)
+	$(IVERILOG) -g2012 -o $@ $(COEF_TB) rtl/peq_coef_load.v
+
 $(BUILD)/$(DITHER_BIN): $(DITHER_TB) rtl/i2s_spdif_fifo.v rtl/spdif_tx.v \
 	rtl/i2s_rx.v rtl/fifo_async.v rtl/fs_detect.v rtl/i2s_activity_led.v \
-	rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v \
+	rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v rtl/peq_coef_load.v \
 	rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) -g2012 -o $@ $(DITHER_TB) rtl/i2s_spdif_fifo.v rtl/spdif_tx.v \
 		rtl/i2s_rx.v rtl/fifo_async.v rtl/fs_detect.v rtl/i2s_activity_led.v \
-		rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v \
+		rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v rtl/peq_coef_load.v \
 		rtl/spdif_rx_probe.v
 
 $(BUILD)/$(DDS_BIN): $(DDS_TB) rtl/dds_sweep.v rtl/dds_lut_1024x16.hex | $(BUILD)
@@ -337,7 +347,7 @@ replay: $(BUILD)/$(REPLAY_BIN)
 
 $(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v \
 	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_engine.v rtl/peq_stereo.v | $(BUILD)
+	rtl/peq_engine.v rtl/peq_stereo.v rtl/peq_coef_load.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) $(REPLAY_DEF) -o $@ $^
 
 synth: synth-board

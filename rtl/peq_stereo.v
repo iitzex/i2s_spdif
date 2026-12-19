@@ -57,6 +57,12 @@ module peq_stereo #(
     // set.  On a bank change ALL band state is cleared once (stale state
     // would ring at the old poles for thousands of samples).
     input  wire               bank = 1'b0,
+    // runtime coefficient loading (ER2 writes observed by ecp5_jtagg_ila);
+    // port defaults keep JTAG-less instantiations (tests) at the compiled
+    // coefficients
+    input  wire               jclk = 1'b0,
+    input  wire               er2_commit = 1'b0,
+    input  wire [6:0]         er2_wdata = 7'd0,
     input  wire signed [23:0] sample_in,
     output wire signed [23:0] sample_out,
     output wire               sample_ch_out, // channel of the word on sample_out
@@ -86,12 +92,32 @@ module peq_stereo #(
     // Coefficient ROM for peq_engine, group index = bank*N_BANDS + band.
     // Group 0 = 44.1k EQ, group 1 = 44.1k bypass, group 2 = 48k EQ,
     // group 3 = 48k bypass.  Each group: {B0,B1,B2,A1,A2}, LSB group first.
-    wire [479:0] coeffs = {
+    wire [479:0] coef_defaults = {
         /* group 3: 48k bypass  */ BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0,
         /* group 2: 48k EQ      */ A2_48,   A1_48,   B2_48,   B1_48,   B0_48,
         /* group 1: 44.1k bypass*/ BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0,
         /* group 0: 44.1k EQ    */ A2,      A1,      B2,      B1,      B0
     };
+
+    // runtime coefficient file: POR = the compiled constants above; ER2
+    // writes (0x6E data / 0x6F commit / 0x6D commit+clear) replace it
+    wire [479:0] coeffs;
+    wire         coef_clr;
+    wire         engine_busy;
+    peq_coef_load #(
+        .N_BITS(480)
+    ) u_coef_load (
+        .jclk(jclk),
+        .er2_commit(er2_commit),
+        .er2_wdata(er2_wdata),
+        .clk(clk),
+        .reset_n(reset_n),
+        .engine_busy(engine_busy),
+        .sample_valid(sample_valid),
+        .defaults(coef_defaults),
+        .active(coeffs),
+        .clr_sticky(coef_clr)
+    );
 
     peq_engine #(
         .N_BANDS(2),
@@ -101,7 +127,8 @@ module peq_stereo #(
         .reset_n(reset_n),
         .sample_valid(sample_valid),
         .sample_ch(sample_ch),
-        .state_clr(bank_chg),
+        .state_clr(bank_chg | coef_clr),
+        .busy(engine_busy),
         .peq_bypass(peq_bypass),
         .bank(bank),
         .coeffs(coeffs),

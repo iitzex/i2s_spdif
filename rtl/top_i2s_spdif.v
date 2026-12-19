@@ -145,6 +145,9 @@ module top_i2s_spdif #(
         .ila_sample_data(ila_sample_data),
         .ila_trigger(ila_trigger),
         .peq_clip_ev(peq_clip_ev),
+        .jclk(jtck_dbg),
+        .er2_commit(er2_commit_dbg),
+        .er2_wdata(er2_wdata_dbg),
         .led_n(led_n)
     );
 
@@ -173,6 +176,9 @@ module top_i2s_spdif #(
     wire [31:0] ila_sample_data;
     wire        ila_trigger;
     wire        peq_clip_ev;
+    wire        jtck_dbg;
+    wire        er2_commit_dbg;
+    wire [6:0]  er2_wdata_dbg;
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
@@ -216,7 +222,10 @@ module top_i2s_spdif #(
         .trigger(ila_trigger),
         .trig_alt(peq_clip_ev),
         .ila_triggered(),
-        .ila_frozen()
+        .ila_frozen(),
+        .jclk_o(jtck_dbg),
+        .er2_commit_o(er2_commit_dbg),
+        .er2_wdata_o(er2_wdata_dbg)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
