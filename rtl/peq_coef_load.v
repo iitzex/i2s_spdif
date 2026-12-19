@@ -162,14 +162,12 @@ module peq_coef_load #(
                     in_load <= 1'b1;
                     armed   <= 1'b0;
                     cnt     <= 7'd0;
-                end else if (unlocked && armed && wr_data == IDX_COMMIT) begin
+                end else if (unlocked && armed &&
+                             (wr_data == IDX_COMMIT ||
+                              wr_data == IDX_COMMIT_CLR)) begin
                     unlocked <= 1'b0;
                     req_pend <= 1'b1;
-                    req_clr  <= 1'b0;
-                end else if (unlocked && armed && wr_data == IDX_COMMIT_CLR) begin
-                    unlocked <= 1'b0;
-                    req_pend <= 1'b1;
-                    req_clr  <= 1'b1;
+                    req_clr  <= (wr_data == IDX_COMMIT_CLR);
                 end else begin
                     unlocked <= 1'b0;   // any other write: back to locked
                 end

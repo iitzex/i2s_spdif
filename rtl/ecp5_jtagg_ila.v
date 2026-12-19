@@ -50,13 +50,14 @@ module ecp5_jtagg_ila #(
     output wire        ila_frozen,
     // ER2 write observation for sibling loaders (PEQ coefficients): the
     // reserved-index decoding lives in each consumer (ILA control owns
-    // 0x70-0x77; the PEQ loader owns 0x6D/0x6E/0x6F)
-    // runtime PEQ coefficient loader (P5.2): instantiated HERE so its
-    // jtck-clocked FFs sit next to the JTAGG primitive -- the same jtck
-    // region as the proven-working debug/ILA FFs.  When the loader lived
-    // in peq_stereo (far away), the ER2 channel-select writes stopped
-    // committing (2026-12-19; suspected JTAGG-output hold/skew not covered
-    // by nextpnr's timing analysis).
+    // 0x70-0x77; the PEQ loader owns 0x6B/0x6D/0x6E/0x6F)
+    // runtime PEQ coefficient loader (P5.2): instantiated HERE so it shares
+    // the jtck toggle shim next to the JTAGG.  (History: when the loader
+    // held ~500 jtck-clocked FFs and lived in peq_stereo, the ER2
+    // channel-select writes stopped committing; the 2026-12-19 redesign
+    // moved ALL loader state to core_clk, so the placement argument is
+    // obsolete -- the loader stays here now only because the shim outputs
+    // it needs are not exported by the upstream ILA.)
     input  wire        engine_busy,          // peq_engine mid-update
     input  wire [479:0] coef_defaults,       // compiled-in coefficients
     output wire [479:0] coef_active,         // coefficients for peq_engine

@@ -55,7 +55,14 @@ module peq_stereo #(
     parameter signed [23:0] A2_48 = 24'sh007929,  //  31017
     // transparent bypass band coefficients (band 1..N)
     parameter signed [23:0] BP_B0   = 24'sh008000,  // 1.0
-    parameter signed [23:0] BP_ZERO = 24'sd0
+    parameter signed [23:0] BP_ZERO = 24'sd0,
+    // compiled coefficient image, ONE source for both the coef_active port
+    // default and the coef_defaults output; groups LSB-first (see below)
+    parameter [479:0] COEF_COMPILED = {
+        {BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0},   // group 3: 48k bypass
+        {A2_48,   A1_48,   B2_48,   B1_48,   B0_48},   // group 2: 48k EQ
+        {BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0},   // group 1: 44.1k bypass
+        {A2,      A1,      B2,      B1,      B0}}     // group 0: 44.1k EQ
 )(
     input  wire               clk,
     input  wire               reset_n,
@@ -76,12 +83,8 @@ module peq_stereo #(
     // in ecp5_jtagg_ila), active/clr IN (the committed image)
     output wire [479:0]       coef_defaults,
     // port default = the compiled image (JTAG-less instantiations/tests run
-    // the compiled EQ); group order: {bank1byp, bank1byp, bank0byp48, bank0byp, bank0eq}
-    input  wire [479:0]       coef_active = {
-        {BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0},
-        {A2_48, A1_48, B2_48, B1_48, B0_48},
-        {BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0},
-        {A2, A1, B2, B1, B0}},
+    // the compiled EQ)
+    input  wire [479:0]       coef_active = COEF_COMPILED,
     input  wire               coef_clr = 1'b0
 );
 
@@ -95,12 +98,7 @@ module peq_stereo #(
     // Coefficient ROM for peq_engine, group index = bank*N_BANDS + band.
     // Group 0 = 44.1k EQ, group 1 = 44.1k bypass, group 2 = 48k EQ,
     // group 3 = 48k bypass.  Each group: {B0,B1,B2,A1,A2}, LSB group first.
-    assign coef_defaults = {
-        /* group 3: 48k bypass  */ BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0,
-        /* group 2: 48k EQ      */ A2_48,   A1_48,   B2_48,   B1_48,   B0_48,
-        /* group 1: 44.1k bypass*/ BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0,
-        /* group 0: 44.1k EQ    */ A2,      A1,      B2,      B1,      B0
-    };
+    assign coef_defaults = COEF_COMPILED;
 
     // runtime coefficient file (loaded by peq_coef_load inside
     // ecp5_jtagg_ila; POR = the compiled constants above)

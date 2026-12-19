@@ -30,7 +30,8 @@ module i2s_spdif_fifo #(
     parameter TPDF_DITHER = 1
 )(
     input  wire core_clk,
-    input  wire core_reset_n,    input  wire clk25,        // board 25 MHz reference (Fs detection)
+    input  wire core_reset_n,
+    input  wire clk25,        // board 25 MHz reference (Fs detection)
     input  wire bclk,
     input  wire lrck,
     input  wire i2s_data,
