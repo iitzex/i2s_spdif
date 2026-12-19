@@ -23,6 +23,7 @@ Examples:
   # verify with: python3 peq_response.py --sweeps 3
 """
 import argparse
+import json
 import re
 import sys
 import time
@@ -61,6 +62,43 @@ def rtl_image(path=PEQ_RTL):
                     img[(bank, band, name)] = raw[bank][name]
                 else:                       # bypass band
                     img[(bank, band, name)] = 0x008000 if name == "B0" else 0
+    return img
+
+
+def img_to_json(img):
+    """img dict -> readable nested JSON structure.
+
+    {"bank0": {"band0": {"B0": -40944, ...}, "band1": {...}}, "bank1": {...}}
+    Coefficients are signed 24-bit integers (JSON handles negatives).
+    """
+    out = {}
+    for bank in (0, 1):
+        bk = f"bank{bank}"
+        out[bk] = {}
+        for band in (0, 1):
+            bd = f"band{band}"
+            out[bk][bd] = {name: img[(bank, band, name)] for name in SEL_NAMES}
+    return out
+
+
+def json_to_img(data, base):
+    """JSON structure -> img dict on top of `base` (missing keys fall back)."""
+    img = dict(base)
+    for bk, bands in (data or {}).items():
+        bank = int(bk.replace("bank", ""))
+        if not (0 <= bank < N_BANKS):
+            raise ValueError(f"preset bank out of range: {bk}")
+        for bd, coefs in (bands or {}).items():
+            band = int(bd.replace("band", ""))
+            if not (0 <= band < N_BANDS):
+                raise ValueError(f"preset band out of range: {bd}")
+            for name, val in (coefs or {}).items():
+                if name not in SEL_NAMES:
+                    raise ValueError(f"preset coefficient name: {name}")
+                val = int(val)
+                if not (-(1 << 23) <= val < (1 << 23)):
+                    raise ValueError(f"coefficient out of signed 24-bit range: {bk}/{bd}/{name}={val}")
+                img[(bank, band, name)] = val
     return img
 
 
@@ -144,8 +182,17 @@ def selfcheck():
     # (group 0 at V[23:0]): B0 bits[13:7] = 0b0101000 -> chunk 67
     assert chunks[67] == 0x28, f"chunk 67 {chunks[67]:#04x} != 0x28"
     assert chunks[68] == 0x32, f"chunk 68 {chunks[68]:#04x} != 0x32"
-    print("selfcheck OK: packing, slice layout and chunk framing all match "
-          "the hand-derived goldens")
+    # golden 7: JSON round-trip preserves every coefficient, including
+    # negatives (the sign handling was a live bug class)
+    img_json = dict(img)
+    img_json[(0, 0, 'B1')] = -40944
+    img_json[(1, 1, 'A2')] = -1
+    rt = json_to_img(json.loads(json.dumps(img_to_json(img_json))), img_json)
+    assert rt == img_json, "JSON round-trip lost coefficients"
+    assert rt[(0, 0, 'B1')] == -40944 and rt[(1, 1, 'A2')] == -1
+
+    print("selfcheck OK: packing, slice layout, chunk framing and JSON "
+          "round-trip all match the hand-derived goldens")
     return 0
 
 
@@ -153,6 +200,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--selfcheck", action="store_true",
                     help="run the packing/framing goldens and exit")
+    ap.add_argument("--show", action="store_true",
+                    help="print the coefficient image that would be committed")
+    ap.add_argument("--save FILE", dest="save", metavar="FILE",
+                    help="write the coefficient image to FILE (JSON), then commit")
+    ap.add_argument("--load FILE", dest="load", metavar="FILE",
+                    help="use FILE's coefficients as the base image, then commit")
     ap.add_argument("--set", action="append", default=[],
                     help="override BANK,BAND,SEL=VALUE (repeatable)")
     ap.add_argument("--clear-state", action="store_true",
@@ -162,9 +215,19 @@ def main():
         return selfcheck()
 
     img = rtl_image()
+    if args.load:
+        data = json.loads(Path(args.load).read_text())
+        img = json_to_img(data, img)
+        print("base image from %s" % args.load)
     for spec in args.set:
         key, val = parse_override(spec, img)
         print("override %s = %d (0x%06X)" % (key, val, val & 0xFFFFFF))
+    if args.show:
+        print(json.dumps(img_to_json(img), indent=2))
+
+    if args.save:
+        Path(args.save).write_text(json.dumps(img_to_json(img), indent=2) + "\n")
+        print("saved image to %s" % args.save)
 
     v = pack(img)
     from jtag_common import open_jtag
