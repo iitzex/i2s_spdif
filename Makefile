@@ -246,8 +246,8 @@ $(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v rtl/
 LINT_SRC = $(BOARD_SRC)
 
 lint:
-	verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) || true
-	@verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) 2>&1 | grep -c '%Warning' | xargs -I{} echo "lint warnings: {}"
+	verilator --lint-only -Wall -DSIM -Wfuture-PROCASSINIT --Wno-fatal --top-module $(TOP) $(LINT_SRC) || true
+	@verilator --lint-only -Wall -DSIM -Wfuture-PROCASSINIT --Wno-fatal --top-module $(TOP) $(LINT_SRC) 2>&1 | grep -c '%Warning' | xargs -I{} echo "lint warnings: {}"
 
 test: lint sim sim_ila sim_peq sim_coef sim_clkmon sim_jitter sim_fs sim_dds sim_dither test_host
 
