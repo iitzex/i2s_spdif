@@ -219,6 +219,15 @@ sim_jtag: $(BUILD)/$(JTAG_BIN) $(BUILD)/tb_ecp5_jtagg_ila $(BUILD)/tb_ecp5_jtagg
 		-DCFG_CHANNELS=3 -o $(BUILD)/tb_jtagg_ila_rand_cfg \
 		tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
 	$(VVP) $(BUILD)/tb_jtagg_ila_rand_cfg +SEED=424242 +ROUNDS=8
+	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=16 -DCFG_POST=0 -DCFG_PRE=1 \
+		-o $(BUILD)/tb_jtagg_ila_rand_w1 \
+		tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
+	$(VVP) $(BUILD)/tb_jtagg_ila_rand_w1 +SEED=606 +ROUNDS=8
+	$(VVP) $(BUILD)/tb_jtagg_ila_rand_w1 +SEED=77 +ROUNDS=8
+	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=512 -DCFG_POST=64 -DCFG_PRE=128 \
+		-o $(BUILD)/tb_jtagg_ila_rand_deep \
+		tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
+	$(VVP) $(BUILD)/tb_jtagg_ila_rand_deep +SEED=512512 +ROUNDS=2
 
 # tb/jtag_tap_model.vh is included by the TB -- a dependency, or edits to it
 # leave stale binaries (bit us once)

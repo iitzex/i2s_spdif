@@ -64,6 +64,7 @@ module tb_ecp5_jtagg_ila;
     endtask
 
     reg [31:0] v32;
+    reg [7:0]  v8;
     integer i;
 
     initial begin
@@ -205,6 +206,17 @@ module tb_ecp5_jtagg_ila;
         select_ch(8'd4);
         dr_read32(v32);
         expect32(v32[2:0], 3'd0, "src unchanged by channel select");
+
+        // (e) out-of-range channel select (beyond CHANNELS+2): the ER2
+        // readback holds the raw register, the ER1 read clamps to ch0.
+        ir_load(IR_ER2);
+        dr_write8(8'h80 | 8'd99);
+        ir_load(IR_ER2);
+        dr_read8(v8);
+        expect8(v8, 8'd99, "ER2 readback holds raw out-of-range index");
+        ir_load(IR_ER1);
+        dr_read32(v32);
+        expect32(v32, 32'hCAFE_0000, "ER1 read of out-of-range clamps to ch0");
 
         if (errors == 0) $display("RESULT: PASS ecp5_jtagg_ila");
         else begin

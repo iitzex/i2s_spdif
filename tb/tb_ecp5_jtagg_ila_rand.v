@@ -127,11 +127,21 @@ module tb_ecp5_jtagg_ila_rand;
         end
     endtask
 
-    // control write: enable bit + {3'b111, arm, src[2:0]} (payload 0x70..0x77)
+    // control write: enable bit + {3'b111, arm, src[2:0]} (payload 0x70..0x77).
+    // ~half the writes stretch the Update-DR level over 1..3 extra JTCK
+    // edges (the dirtyJTAG fast path): the commit must still happen exactly
+    // once, so the arm/source land as a single event.
     task ctl_write(input arm_bit, input [2:0] src);
+        integer hold;
         begin
             ir_load(IR_ER2);
-            dr_write8(8'h80 | {3'b111, arm_bit, src});
+            rnd = $random(seed);
+            if (rnd[8]) begin
+                hold = 1 + (rnd[10:9] & 2'b11);
+                dr_write8_stretch(8'h80 | {3'b111, arm_bit, src}, hold);
+            end else begin
+                dr_write8(8'h80 | {3'b111, arm_bit, src});
+            end
             ir_load(IR_ER1);
         end
     endtask
@@ -331,7 +341,19 @@ module tb_ecp5_jtagg_ila_rand;
             check32(v32, {8'hA6, 1'b1, 1'b1, 6'd0, cap_len2[15:0]},
                     "ILA_STATUS after auto re-arm");
 
-            // rewind + one 32-bit ER1 access per word (host --slow path)
+            // rewind + one 32-bit ER1 access per word (host --slow path).
+            // ~1 in 4 rounds goes through a TAP reset first (host recover
+            // path): jrstn clears the channel register and IR but must leave
+            // the frozen capture intact and readable.
+            rnd = $random(seed);
+            if (rnd[4:3] == 2'b00) begin
+                tap_reset();
+                #(2 * HALF);
+                select_ch(CH_STATUS);
+                dr_read32(v32);
+                check32(v32, {8'hA6, 1'b1, 1'b1, 6'd0, cap_len2[15:0]},
+                        "ILA_STATUS survives TAP reset");
+            end
             select_ch(CH_STATUS);
             dr_read32(v32);
             select_ch(CH_DATA);

@@ -116,13 +116,33 @@ module datapath_ila_bram #(
     assign capture_len = {{(32-CNT_W){1'b0}}, capture_len_r};
     assign trig_offset = {{(32-CNT_W){1'b0}}, trig_offset_r};
 
-    wire             wr_en   = sample_valid && capture_en && (state != ST_FROZEN);
-    wire [CNT_W-1:0] pre_cap = DEPTH[CNT_W-1:0] - POST_LEN[CNT_W-1:0];
-    wire [CNT_W-1:0] pre_len = (pre_count < pre_cap) ? pre_count : pre_cap;
+    // With POST_LEN==0 the frozen window is exactly the pre-trigger history
+    // [wr_ptr-pre_len, wr_ptr).  A sample stored on the acceptance cycle
+    // would land at mem[wr_ptr]; when the pre-trigger history saturates
+    // (pre_len==DEPTH, only possible with POST_LEN==0) that slot IS
+    // window[0], so the trigger-cycle sample would silently overwrite the
+    // oldest window entry.  Drop the store on that one cycle: with no post
+    // region by definition, the trigger-cycle sample belongs to neither
+    // window half.  (For POST_LEN>=1 the same-cycle write is the documented
+    // first post sample and must stay.)
     // capture_en gates trigger acceptance too: with capture disabled no
     // samples are stored, so accepting would park the FSM in POST forever.
     wire             trig_accept = (state == ST_ARMED) && trigger && capture_en &&
                                    (pre_count >= PRE_MIN[CNT_W-1:0]);
+    // With POST_LEN==0 the frozen window is exactly the pre-trigger history
+    // [wr_ptr-pre_len, wr_ptr).  A sample stored on the acceptance cycle
+    // would land at mem[wr_ptr]; when the pre-trigger history saturates
+    // (pre_len==DEPTH, only possible with POST_LEN==0) that slot IS
+    // window[0], so the trigger-cycle sample would silently overwrite the
+    // oldest window entry.  Drop the store on that one cycle: with no post
+    // region by definition, the trigger-cycle sample belongs to neither
+    // window half.  (For POST_LEN>=1 the same-cycle write is the documented
+    // first post sample and must stay.)
+    wire             wr_en   = sample_valid && capture_en &&
+                               (state != ST_FROZEN) &&
+                               !(trig_accept && (POST_LEN == 0));
+    wire [CNT_W-1:0] pre_cap = DEPTH[CNT_W-1:0] - POST_LEN[CNT_W-1:0];
+    wire [CNT_W-1:0] pre_len = (pre_count < pre_cap) ? pre_count : pre_cap;
 
     // Port A: write (read side unused; write-first not needed)
     always @(posedge clk) begin
