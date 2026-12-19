@@ -118,13 +118,17 @@ module tb_audio_passthrough;
     // z (undriven) or x (contended) long before any payload check fails.
     integer xz_errors = 0;
     always @(posedge core_clk) begin
-        if (reset_n && $isunknown({
-                dut.fifo_ready,             // undriven -> z (bug class 1)
-                dut.sample_pop,             // orphaned -> x
-                dut.fifo_rd_data,           // reads dead -> stuck, never x/z, but checked anyway
-                dut.u_read_ctrl.prefilled,
-                dut.u_tx.half_cnt,
-                spdif_out}))
+        // NOTE: check each net separately.  A single $isunknown({concat})
+        // over all six nets is 35 bits wide, and iverilog 12 (CI) returns
+        // 1 for any $isunknown argument wider than 32 bits -- that made
+        // this sentinel fire every cycle and the TB report FAIL while
+        // every net was actually clean.
+        if (reset_n && ($isunknown(dut.fifo_ready) ||      // undriven -> z (bug class 1)
+                        $isunknown(dut.sample_pop) ||      // orphaned -> x
+                        $isunknown(dut.fifo_rd_data) ||    // reads dead -> stuck, never x/z, but checked anyway
+                        $isunknown(dut.u_read_ctrl.prefilled) ||
+                        $isunknown(dut.u_tx.half_cnt) ||
+                        $isunknown(spdif_out)))
             xz_errors = xz_errors + 1;
     end
 
@@ -225,10 +229,14 @@ module tb_audio_passthrough;
             dut.u_read_ctrl.underrun_sat == 4'd0 && dut.wr_drop_sat == 4'd0)
             $display("RESULT: PASS audio passthrough: n_sf=%0d X=%0d Y=%0d nonzero=%0d peak=%0d level=%0d",
                      n_sf, n_x, n_y, n_nonzero, peak, dut.fifo_rd_level);
-        else
+        else begin
             $display("RESULT: FAIL audio passthrough: n_sf=%0d X=%0d Y=%0d nonzero=%0d peak=%0d rd_ptr %0d->%0d level=%0d xz=%0d",
                      n_sf, n_x, n_y, n_nonzero, peak, rd_ptr_t1, rd_ptr_t2,
                      dut.fifo_rd_level, xz_errors);
+            // $finish exits 0 even on a reported failure, which let
+            // make/CI hide this TB's FAIL.  $fatal propagates nonzero.
+            $fatal(1, "tb_audio_passthrough failed");
+        end
         $finish;
     end
 
@@ -237,7 +245,7 @@ module tb_audio_passthrough;
         #40_000_000;
         $display("FATAL watchdog timeout (pipeline dead? n_sf=%0d xz=%0d)", n_sf, xz_errors);
         $display("RESULT: FAIL audio passthrough (watchdog)");
-        $finish;
+        $fatal(1, "tb_audio_passthrough watchdog timeout");
     end
 
 endmodule
