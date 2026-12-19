@@ -52,7 +52,8 @@ module peq_coef_load #(
     localparam [6:0] IDX_ABORT      = 7'h6C;
     localparam [6:0] IDX_COMMIT     = 7'h6F;
     localparam [6:0] IDX_COMMIT_CLR = 7'h6D;
-    localparam [6:0] N_CHUNKS       = 7'((N_BITS + 6) / 7);   // ceil(N_BITS/7)
+    localparam integer N_CHUNKS_I = (N_BITS + 6) / 7;   // ceil(N_BITS/7) = 69
+    localparam [6:0]  N_CHUNKS    = N_CHUNKS_I[6:0];
 
     // ---- JTCK domain: shift register + commit request ----------------------
     /* verilator lint_off PROCASSINIT */
