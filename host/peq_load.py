@@ -277,6 +277,12 @@ def main():
     print("committed %d chunks (%d bits), state %s"
           % (N_CHUNKS, N_BITS, "CLEARED" if args.clear_state else "kept"))
     time.sleep(0.01)                               # CDC copy window
+    # state file: the last committed image, for peq_response.py --coeffs
+    # (semantics: "the last runtime commit"; a flash/refresh resets the FPGA
+    # to the compiled defaults, and the next peq_load commit rewrites this)
+    state = Path("out/peq_state.json")
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps(img_to_json(img), indent=2) + "\n")
     return 0
 
 

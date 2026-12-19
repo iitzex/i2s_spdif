@@ -15,6 +15,7 @@ Usage: python3 peq_response.py [--sweeps 3]
 """
 import argparse
 import cmath
+import json
 import math
 import re
 import sys
@@ -30,6 +31,8 @@ COEF_NAMES = ("B0", "B1", "B2", "A1", "A2")
 COEF_RE = re.compile(r"\b(B0|B1|B2|A1|A2)(_48)?\b\s*=\s*24'sh([0-9A-Fa-f]{6})")
 
 FS = {0: 44100.0, 1: 48000.0}
+BYPASS = (0x008000, 0, 0, 0, 0)          # b0=1.0, rest 0 (transparent band)
+STATE_FILE = "out/peq_state.json"
 FREQS = [100.0 * (12000.0 / 100.0) ** (i / 63) for i in range(64)]
 STEP_SAMPLES = 1024
 SETTLE_SAMPLES = 256
@@ -37,12 +40,11 @@ LUT_N = 1024
 AMP_SHIFT = 6
 
 
-def load_banks(path=PEQ_RTL):
-    """Read the quantized Q8.15 coefficients from rtl/peq_stereo.v.
+def rtl_coeffs(path=PEQ_RTL):
+    """Parsed compiled coefficients: {bank: {band: (B0,B1,B2,A1,A2)}}.
 
-    The tool must follow whatever EQ is currently in the RTL, so no
-    coefficients are hardcoded here (that would bake one EQ preference into
-    the generic measurement instrument).
+    Band 0 = the compiled EQ banks; band 1 = transparent bypass (the
+    runtime bands are transparent until loaded).
     """
     text = Path(path).read_text()
     raw = {0: {}, 1: {}}
@@ -52,13 +54,51 @@ def load_banks(path=PEQ_RTL):
         if val & 0x800000:          # 24-bit two's complement -> signed int
             val -= 1 << 24
         raw[bank][name] = val
-    banks = {}
-    for bank, signed in ((0, "44.1 kHz"), (1, "48 kHz")):
-        missing = [n for n in COEF_NAMES if n not in raw[bank]]
-        if missing:
-            raise RuntimeError(f"{path}: {signed} bank missing {missing}")
-        banks[bank] = tuple(raw[bank][n] for n in COEF_NAMES)
-    return banks
+    return {bank: {0: tuple(raw[bank][n] for n in COEF_NAMES), 1: BYPASS}
+            for bank in (0, 1)}
+
+
+def json_to_coeffs(data, base):
+    """preset JSON (peq_load.py format) -> coeffs on top of `base`."""
+    out = {b: dict(bands) for b, bands in base.items()}
+    for bk, bands in (data or {}).items():
+        bank = int(str(bk).replace("bank", ""))
+        if bank not in out:
+            raise ValueError(f"preset bank out of range: {bk}")
+        for bd, coefs in (bands or {}).items():
+            band = int(str(bd).replace("band", ""))
+            if band not in out[bank]:
+                raise ValueError(f"preset band out of range: {bd}")
+            vals = []
+            for i, n in enumerate(COEF_NAMES):
+                if n in (coefs or {}):
+                    v = int(coefs[n])
+                    if not (-(1 << 23) <= v < (1 << 23)):
+                        raise ValueError(f"{bk}/{bd}/{n}={v}: signed 24-bit overflow")
+                    vals.append(v)
+                else:
+                    vals.append(out[bank][band][i])
+            out[bank][band] = tuple(vals)
+    return out
+
+
+def load_coeffs(coeffs_file):
+    """Coefficient source, three tiers:
+    --coeffs FILE  >  out/peq_state.json (the last runtime commit)  >  RTL.
+    Returns (coeffs, source_description).
+    """
+    if coeffs_file:
+        data = json.loads(Path(coeffs_file).read_text())
+        return json_to_coeffs(data, rtl_coeffs()), f"preset {coeffs_file}"
+    state = Path(STATE_FILE)
+    if state.exists():
+        try:
+            data = json.loads(state.read_text())
+            return json_to_coeffs(data, rtl_coeffs()), f"state {STATE_FILE}"
+        except (ValueError, json.JSONDecodeError) as exc:
+            print(f"WARNING: {state} unreadable ({exc}); using RTL constants",
+                  file=sys.stderr)
+    return rtl_coeffs(), f"RTL constants ({PEQ_RTL})"
 
 
 def dds_lut():
@@ -82,21 +122,30 @@ def dds_in_peak(f_idx, bank, lut):
     return peak
 
 
-def design_db(f_idx, bank, banks):
-    """Analytic float-model response of the quantized biquad at f_idx."""
-    b0, b1, b2, a1, a2 = [x / 32768 for x in banks[bank]]
+def design_db(f_idx, bank, coeffs):
+    """Cascade of all bands at f_idx (dB); each band uses its quantized
+    Q8.15 coefficients (bit-exact with the hardware)."""
     w = 2 * math.pi * FREQS[f_idx] / FS[bank]
-    B = b0 + b1 * cmath.exp(-1j * w) + b2 * cmath.exp(-2j * w)
-    A = 1 + a1 * cmath.exp(-1j * w) + a2 * cmath.exp(-2j * w)
-    return 20 * math.log10(abs(B / A))
+    e1 = cmath.exp(-1j * w)
+    e2 = cmath.exp(-2j * w)
+    h = 1.0
+    for (b0, b1, b2, a1, a2) in coeffs[bank].values():
+        b0, b1, b2, a1, a2 = (x / 32768 for x in (b0, b1, b2, a1, a2))
+        h *= (b0 + b1 * e1 + b2 * e2) / (1 + a1 * e1 + a2 * e2)
+    mag = abs(h)
+    return 20 * math.log10(mag) if mag else float('-inf')
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sweeps", type=int, default=3,
                     help="number of sweep windows to collect (default 3)")
+    ap.add_argument("--coeffs FILE", dest="coeffs", metavar="FILE",
+                    help="preset JSON (peq_load.py format) to model instead "
+                         "of the RTL/state default")
     args = ap.parse_args()
-    banks = load_banks()
+    coeffs, src = load_coeffs(args.coeffs)
+    print("coeffs source:", src)
     lut = dds_lut()
 
     e = open_jtag()
@@ -105,6 +154,9 @@ def main():
     if not fs["detected"]:
         print("WARNING: Fs not detected; bank value may be stale", file=sys.stderr)
     print(f"bank={bank} fs_design={FS[bank]:.0f} Hz (measured {fs['fs_hz']} Hz)")
+    for band, (b0, b1, b2, a1, a2) in coeffs[bank].items():
+        kind = "bypass" if (b0, b1, b2, a1, a2) == BYPASS else "active"
+        print(f"band {band}: {kind}  B0={b0:#x}")
 
     peaks = {}
     t0 = time.time()
