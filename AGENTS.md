@@ -24,6 +24,10 @@
 `i2s_spdif` 內的 ecp5-JTAGG 檔案（`rtl/`、`tb/`、`host/` 相關檔）是 vendored copy；
 source-of-truth 是 `/Users/qn/Code/ecp5/ecp5-JTAGG`（remote `git@github.com:iitzex/ecp5-JTAGG.git`）。
 
+- **每次任務開始、跑任何 test/build 之前，先同步上游**：
+  `git -C ../ecp5-JTAGG pull` → `make check-vendor`。上游有新 commit 就先
+  把 vendored 檔案同步過來再動工——不要在舊 copy 上驗證或開發
+  （2026-12-20：上游已修 `ila_advance` 隔字跳字 bug，本地差點在舊碼上繼續跑）。
 - 若在 `i2s_spdif` 內改到這些檔案，**同一輪要把修正同步回 source repo**，
   在那邊跑 `make sim` + `make lint`，commit + push。
 - 反向亦然：改了 `../ecp5-JTAGG`，要把上游檔案複製回 `i2s_spdif`，再跑
