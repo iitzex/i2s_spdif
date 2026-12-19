@@ -19,6 +19,17 @@
 - `openFPGALoader` 的 cable 是 `dirtyJtag`（大小寫敏感）。
   偶爾出现 `TDO is stuck at 0`：先用 `Ecp5Jtag.idcode()` 確認 JTAG 正常，再重試一次，不要連續改設計。
 
+## ecp5-JTAGG vendored source 同步
+
+`i2s_spdif` 內的 ecp5-JTAGG 檔案（`rtl/`、`tb/`、`host/` 相關檔）是 vendored copy；
+source-of-truth 是 `/Users/qn/Code/ecp5/ecp5-JTAGG`（remote `git@github.com:iitzex/ecp5-JTAGG.git`）。
+
+- 若在 `i2s_spdif` 內改到這些檔案，**同一輪要把修正同步回 source repo**，
+  在那邊跑 `make sim` + `make lint`，commit + push。
+- 回來跑 `make check-vendor` 確認 vendored copy 與 source repo 一致；
+  如果 sibling checkout 不在，就先 `git clone git@github.com:iitzex/ecp5-JTAGG.git ../ecp5-JTAGG`。
+- app-specific 擴充若不適合放進 source repo，就保持 `check-vendor` 的 DIFF 並在 commit 訊息／驗收說明講清楚。
+
 ## Place & Route 優化守則
 
 每次只改**一個變數**，做 A/B 對照，並保留前後 log 與量測數據。
