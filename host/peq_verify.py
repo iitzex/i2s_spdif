@@ -85,6 +85,8 @@ def main():
     presets = [str(Path(p) if Path(p).is_absolute() or Path(p).exists()
                    else HOST / p)
                for p in args.presets]
+    if not presets:
+        ap.error("no presets given")
 
     npass = failed = 0
     for p in presets:
