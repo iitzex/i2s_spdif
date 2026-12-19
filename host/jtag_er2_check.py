@@ -94,28 +94,31 @@ def main():
     else:
         print("stress: %d verified writes, 0 failures" % args.stress)
 
-    # 4. loader round-trip (normal build only)
+    # 4. loader round-trip: bare clear-state = exactly 72 ER2 writes
+    #    (unlock + start + 69 chunks + commit); each ch13 dbg read adds 2
+    #    (select + readback select).  The commit_cnt delta is build-agnostic
+    #    (the loader FSM exists in MEASURE builds too); the armed bit is
+    #    only meaningful on a NORMAL build (MEASURE: it is freq_idx[2]).
     if args.loader:
-        d0 = loader_dbg(e)
+        c0 = loader_dbg(e)["commit_cnt"]
         e.close()                    # release USB before the subprocess opens it
         r = subprocess.run(
             [sys.executable, str(HOST / "peq_load.py"), "--clear-state"],
             capture_output=True, text=True)
         e = open_jtag()
+        d = loader_dbg(e)
+        delta = (d["commit_cnt"] - c0) & 0xFF
         if r.returncode != 0:
             print("FAIL loader: peq_load --clear-state failed\n" + r.stderr)
             fails += 1
+        elif delta != 72 + 2:
+            print("FAIL loader: commit_cnt +%d, expected 74 "
+                  "(72 writes + 2 for the read); chunks lost/doubled?" % delta)
+            fails += 1
         else:
-            d1 = loader_dbg(e)
-            # defaults image contains a 0x6C data chunk: landing it proves
-            # both the count framing and the commit on board
-            if d1["armed"] != 1:
-                print("FAIL loader: armed=%d after defaults-image commit" % d1["armed"])
-                fails += 1
-            else:
-                print("loader round-trip: armed=%d (commit_cnt %d -> %d)"
-                      % (d1["armed"], d0["commit_cnt"], d1["commit_cnt"]))
-
+            print("loader round-trip: commit_cnt +74 (72 load writes, "
+                  "0 lost/doubled); armed=%d (meaningful on normal builds)"
+                  % d["armed"])
     e.close()
     if fails:
         print("ER2 CHECK: FAIL (%d)" % fails)

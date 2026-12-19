@@ -617,7 +617,7 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
 
 ## Runtime EQ 調校
 
-係數可經 JTAG runtime 載入（`pea_coef_load` + `host/peq_load.py`），不必重
+係數可經 JTAG runtime 載入（`peq_coef_load` + `host/peq_load.py`），不必重
 build。所有指令需 MEASURE 無關、音樂播放中即可：
 
 ```sh
