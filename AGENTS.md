@@ -26,9 +26,13 @@ source-of-truth 是 `/Users/qn/Code/ecp5/ecp5-JTAGG`（remote `git@github.com:ii
 
 - 若在 `i2s_spdif` 內改到這些檔案，**同一輪要把修正同步回 source repo**，
   在那邊跑 `make sim` + `make lint`，commit + push。
-- 回來跑 `make check-vendor` 確認 vendored copy 與 source repo 一致；
-  如果 sibling checkout 不在，就先 `git clone git@github.com:iitzex/ecp5-JTAGG.git ../ecp5-JTAGG`。
-- app-specific 擴充若不適合放進 source repo，就保持 `check-vendor` 的 DIFF 並在 commit 訊息／驗收說明講清楚。
+- 反向亦然：改了 `../ecp5-JTAGG`，要把上游檔案複製回 `i2s_spdif`，再跑
+  `make check-vendor` 確認一致；如果 sibling checkout 不在，就先
+  `git clone git@github.com:iitzex/ecp5-JTAGG.git ../ecp5-JTAGG`。
+- 已知的 app-specific override 清單維護在 Makefile 的 `VENDOR_LOCAL`
+  （目前只有 `rtl/ecp5_jtagg_ila.v`：PEQ loader 必須實例化在 ILA wrapper
+  內、緊鄰 JTAGG）。新 override 必須加進 `VENDOR_LOCAL` 並在註解寫原因；
+  清單外的任何 DIFF 都是 drift，`check-vendor` 會失敗。
 
 ## Place & Route 優化守則
 

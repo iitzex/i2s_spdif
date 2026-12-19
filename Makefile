@@ -439,19 +439,33 @@ clean:
 # host/{dirtyjtag,jtag_common,ila_read}.py are vendored from the ecp5-JTAGG
 # repo (source of truth). Edit there first, then copy here; this target
 # verifies the copies match when the sibling checkout is present.
+#
+# VENDOR_LOCAL lists files that are INTENTIONAL app-specific overrides of the
+# upstream copy (see AGENTS.md). check-vendor reports them as LOCAL and does
+# not fail on them -- but any diff OUTSIDE this list is drift and fails.
 VENDOR_SRC ?= ../ecp5-JTAGG
 VENDOR_FILES = rtl/ecp5_jtagg_debug.v rtl/ecp5_jtagg_ila.v \
 	rtl/datapath_ila_bram.v tb/tb_ecp5_jtagg_debug.v tb/tb_ecp5_jtagg_ila.v \
 	tb/tb_datapath_ila_bram.v tb/tb_datapath_ila_bram_guard.v \
 	tb/tb_datapath_ila_bram_params.v tb/tb_datapath_ila_bram_rand.v \
 	tb/jtag_tap_model.vh host/dirtyjtag.py host/jtag_common.py host/ila_read.py
+# rtl/ecp5_jtagg_ila.v: i2s_spdif instantiates peq_coef_load INSIDE the ILA
+# wrapper so the loader's jtck-side state sits next to the JTAGG primitive
+# (ER2 commit reliability); upstream stays loader-free.  The generic
+# software-selectable trigger source IS upstreamed.
+VENDOR_LOCAL = rtl/ecp5_jtagg_ila.v
 
 .PHONY: check-vendor
 check-vendor:
 	@if [ ! -d "$(VENDOR_SRC)" ]; then \
 		echo "check-vendor: $(VENDOR_SRC) not present, skipped"; exit 0; fi; \
-	fail=0; for f in $(VENDOR_FILES); do \
-		cmp -s "$$f" "$(VENDOR_SRC)/$$f" || { echo "DIFF $$f"; fail=1; }; \
+	fail=0; local_cnt=0; for f in $(VENDOR_FILES); do \
+		if echo " $(VENDOR_LOCAL) " | grep -q " $$f "; then \
+			cmp -s "$$f" "$(VENDOR_SRC)/$$f" || \
+				{ echo "LOCAL $$f (app-specific override, expected)"; local_cnt=$$((local_cnt+1)); }; \
+		elif cmp -s "$$f" "$(VENDOR_SRC)/$$f"; then :; \
+		else echo "DIFF $$f"; fail=1; fi; \
 	done; \
-	if [ $$fail -eq 0 ]; then echo "check-vendor: all vendored files match $(VENDOR_SRC)"; \
+	if [ $$fail -eq 0 ]; then \
+		echo "check-vendor: OK ($(VENDOR_SRC); $$local_cnt app-specific override(s))"; \
 	else echo "check-vendor: vendored files differ (see above)"; exit 1; fi
