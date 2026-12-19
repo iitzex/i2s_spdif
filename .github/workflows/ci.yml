@@ -18,8 +18,5 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y iverilog verilator
 
-      - name: Lint
-        run: make lint
-
-      - name: Simulate
-        run: make -B sim sim_ila sim_peq sim_clkmon sim_jitter
+      - name: Lint + Simulate + host selfchecks
+        run: make -B test
