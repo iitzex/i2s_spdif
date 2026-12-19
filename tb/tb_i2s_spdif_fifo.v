@@ -205,12 +205,16 @@ module tb_i2s_spdif_fifo;
             n_sf = n_sf + 1;
 
             // ---- channel / preamble routing -----------------------------
+            // signed accumulation: TPDF dither (P1) puts +-1 LSB16 of
+            // signal-independent noise on every subframe, so a silent
+            // channel no longer sums to exactly 0 -- an unsigned slice
+            // would turn the -1 LSB16 samples into 65535.
             if (rx_pre == PRE_Y) begin
                 n_right = n_right + 1;
-                right_energy = right_energy + rx_sample[23:8];
+                right_energy = right_energy + $signed(rx_sample[23:8]);
             end else begin
                 n_left = n_left + 1;
-                left_energy = left_energy + rx_sample[23:8];
+                left_energy = left_energy + $signed(rx_sample[23:8]);
             end
 
             // ---- ordering: strict left/right alternation ----------------
@@ -372,8 +376,9 @@ module tb_i2s_spdif_fifo;
             $display("ERROR too few BMC-checked subframes n=%0d", bmc_sf_count);
             errors = errors + 1;
         end
-        // left-only input must not produce right-channel energy
-        if (right_energy != 0) begin
+        // left-only input: the right channel may only carry the TPDF dither
+        // noise floor (+-1 LSB16 per subframe, zero-mean), never signal
+        if (right_energy > 200 || right_energy < -200) begin
             $display("ERROR right-channel energy on left-only input: %0d", right_energy);
             errors = errors + 1;
         end

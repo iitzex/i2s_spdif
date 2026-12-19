@@ -22,7 +22,12 @@ module i2s_spdif_fifo #(
     // MEASURE builds only: replace the I2S sample stream at the PEQ input
     // with the auto-sweeping test tone (dds_sweep).  Normal builds leave
     // this 0 -- the DDS logic is inside a generate block and folds away.
-    parameter TEST_TONE = 0
+    parameter TEST_TONE = 0,
+    // TPDF dither at the final 24 -> 16 bit truncation (default on): two
+    // independent uniform white sources summed give the triangular ±1 LSB16
+    // distribution, decorrelating the quantization error of the last stage
+    // (the PEQ's EF only covers its own 24-bit quantizer, not this one).
+    parameter TPDF_DITHER = 1
 )(
     input  wire core_clk,
     input  wire core_reset_n,
@@ -343,7 +348,31 @@ module i2s_spdif_fifo #(
     // The 25-bit intermediate absorbs the +128 rounding add at +full scale,
     // so the wrap seen at 24-bit overflow cannot happen.  This keeps the
     // PEQ's EF DC accuracy (a plain truncation would add a -0.5 LSB bias).
-    wire signed [24:0] peq_round = $signed({sample_peq_out[23], sample_peq_out}) + 25'sd128;
+    //
+    // TPDF_DITHER: two 16-bit maximal LFSRs (distinct seeds, so independent
+    // sequences) contribute one uniform [0, 1) LSB16 each; the sum minus
+    // 1 LSB16 is the triangular +-1 LSB16 dither, added before the rounding
+    // add.  Peak |dither| = 255 in 24-bit LSB units, and the existing 25-bit
+    // intermediate absorbs it at full scale (8388607 + 128 + 255 < 2^24).
+    /* verilator lint_off PROCASSINIT */
+    reg [15:0] dith_lfsr0 = 16'hACE1;
+    reg [15:0] dith_lfsr1 = 16'h1D87;
+    /* verilator lint_on PROCASSINIT */
+    wire dith_fb0 = dith_lfsr0[15] ^ dith_lfsr0[13] ^ dith_lfsr0[12] ^ dith_lfsr0[10];
+    wire dith_fb1 = dith_lfsr1[15] ^ dith_lfsr1[13] ^ dith_lfsr1[12] ^ dith_lfsr1[10];
+    always @(posedge core_clk) begin
+        if (core_reset_n) begin
+            dith_lfsr0 <= {dith_lfsr0[14:0], dith_fb0};
+            dith_lfsr1 <= {dith_lfsr1[14:0], dith_fb1};
+        end
+    end
+    wire [8:0]  dith_u  = {1'b0, dith_lfsr0[7:0]} + {1'b0, dith_lfsr1[7:0]};
+    wire signed [24:0] dith = (TPDF_DITHER != 0)
+        ? $signed({16'b0, dith_u}) - 25'sd255  // [-255, +255] (24-bit LSB units)
+        : 25'sd0;
+
+    wire signed [24:0] peq_round = $signed({sample_peq_out[23], sample_peq_out})
+                                 + 25'sd128 + dith;
     /* verilator lint_off UNUSEDSIGNAL */
     wire signed [24:0] peq_shift_wide = peq_round >>> 8;
     /* verilator lint_on UNUSEDSIGNAL */

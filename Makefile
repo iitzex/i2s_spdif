@@ -244,7 +244,7 @@ lint:
 	verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) || true
 	@verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) 2>&1 | grep -c '%Warning' | xargs -I{} echo "lint warnings: {}"
 
-test: lint sim sim_ila sim_peq sim_clkmon sim_jitter sim_fs sim_dds
+test: lint sim sim_ila sim_peq sim_clkmon sim_jitter sim_fs sim_dds sim_dither
 
 # ---- P3-2 (A) 24-bit capture -> top16 + PEQ + out16 + gain224 --------------
 P32_TB  = tb/tb_p3_24bit_capture.v
@@ -274,6 +274,22 @@ DDS_BIN = tb_dds_sweep
 
 sim_dds: $(BUILD)/$(DDS_BIN)
 	$(VVP) $(BUILD)/$(DDS_BIN)
+
+# ---- TPDF dither at the 24 -> 16 truncation (P1) ---------------------------
+DITHER_TB  = tb/tb_dither.v
+DITHER_BIN = tb_dither
+
+sim_dither: $(BUILD)/$(DITHER_BIN)
+	$(VVP) $(BUILD)/$(DITHER_BIN)
+
+$(BUILD)/$(DITHER_BIN): $(DITHER_TB) rtl/i2s_spdif_fifo.v rtl/spdif_tx.v \
+	rtl/i2s_rx.v rtl/fifo_async.v rtl/fs_detect.v rtl/i2s_activity_led.v \
+	rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v \
+	rtl/spdif_rx_probe.v | $(BUILD)
+	$(IVERILOG) -g2012 -o $@ $(DITHER_TB) rtl/i2s_spdif_fifo.v rtl/spdif_tx.v \
+		rtl/i2s_rx.v rtl/fifo_async.v rtl/fs_detect.v rtl/i2s_activity_led.v \
+		rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v \
+		rtl/spdif_rx_probe.v
 
 $(BUILD)/$(DDS_BIN): $(DDS_TB) rtl/dds_sweep.v rtl/dds_lut_1024x16.hex | $(BUILD)
 	$(IVERILOG) -g2012 -o $@ $(DDS_TB) rtl/dds_sweep.v
