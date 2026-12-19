@@ -180,6 +180,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read 與 auto-rotate burst）、`write_er2`（reserved-index 控制寫入，含 verify=False 模式） |
 | `host/peq_load.py` | **runtime EQ 調校**：`--set`/`--show`/`--save`/`--load`（JSON preset）/`--clear-state`/`--selfcheck`（打包黃金檢查） |
 | `host/peq_response.py` | MEASURE build 掃頻量測：實測 PEQ 響應 vs 量化係數的解析 model（max delta 報表）；`--selfcheck` 檢查 signed LUT + cascade 黃金值，已併入 `make test` |
+| `host/peq_verify.py` + `host/presets/` | PEQ cascade 板測驗收：依序載入 repo preset、掃頻、與 cascade model 比對，最後 clear-state 還原；`make verify-peq` 一條指令含兩次 flash |
 | `host/ila_read.py` | BRAM ILA capture 讀出（fast 長 scan 與 `--slow` 逐字模式） |
 | `host/ila_ctl.py` | ILA 觸發源選擇 / arm / 狀態（ER2 0x70–0x77 控制通道） |
 | `Makefile` | `make lint`、仿真、板級 synth / build / flash / sram |
@@ -616,6 +617,24 @@ PYTHONPATH=host python3 host/peq_response.py --selfcheck
   （量測時對照用）。
 - 逐 chunk 寫入不做 readback retry（count-based framing 下 retry 會二次
   位移）；host 端改為「整串重試 + ER2 readback 逐 byte 驗證」。
+
+## PEQ cascade 板測驗收
+
+`make verify-peq` 一條指令完成：flash `MEASURE=1` → 依序載入
+`host/presets/` 的 4 個 preset（identity bypass / J-pop / 兩 band 乘積）
+掃頻比對 cascade model → flash 回 `MEASURE=0` 正常音訊 → clear-state。
+通過條件：每個 preset 的 `max |delta| <= 0.10 dB`（`--max-delta` 可調）。
+
+```sh
+make verify-peq                    # 全套（含 MEASURE=1 → MEASURE=0 兩次 flash）
+# 只跑量測（板子已在 MEASURE=1 build 時）：
+PYTHONPATH=host python3 host/peq_verify.py
+PYTHONPATH=host python3 host/peq_verify.py --verbose   # 顯示 64 點明細
+PYTHONPATH=host python3 host/peq_verify.py --presets host/presets/jpop.json
+```
+
+2026-12-19 板測結果（`--sweeps 3`，bank=0）：
+bypass `0.00`、jpop `0.01`、stage2 `0.02`、stage3 `0.03` dB，全部 PASS。
 
 ## 已知限制
 

@@ -18,6 +18,8 @@
 #   make jtag-fifo-watch - Continuously log FIFO/error telemetry over JTAG
 #   make flash        - Build and write the bitstream to SPI flash (verify)
 #   make sram         - Build and load the bitstream to SRAM only
+#   make verify-peq   - Board-verify the PEQ cascade: flash MEASURE=1, load +
+#                       sweep every host/presets/ preset, restore MEASURE=0
 #   make clean        - Remove generated files (out/ + stray root artifacts)
 #
 # Old target names (test-synth / test-pnr / test-bit / test-flash / test-sram)
@@ -255,6 +257,16 @@ test: lint sim sim_ila sim_peq sim_coef sim_clkmon sim_jitter sim_fs sim_dds sim
 test_host:
 	PYTHONPATH=host python3 host/peq_response.py --selfcheck
 
+# ---- PEQ cascade board verification (needs the board + JTAG) ---------------
+# One command: flash MEASURE=1, load + sweep every repo preset against the
+# cascade model, then restore the normal MEASURE=0 audio build.  Board
+# left on compiled defaults (reload a preset afterwards if wanted).
+verify-peq:
+	$(MAKE) -B flash MEASURE=1
+	PYTHONPATH=host python3 host/peq_verify.py
+	$(MAKE) -B flash MEASURE=0
+	PYTHONPATH=host python3 host/peq_load.py --clear-state
+
 # ---- P3-2 (A) 24-bit capture -> top16 + PEQ + out16 + gain224 --------------
 P32_TB  = tb/tb_p3_24bit_capture.v
 P32_BIN = tb_p3_24bit_capture
@@ -431,7 +443,7 @@ clean:
 	rm -f $(UNIT_BINS) *.vcd replay_trigger.txt
 
 .PHONY: all sim sim_i2s_rx sim_passthrough sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_ila sim_jitter sim_clkmon sim_peq sim_path sim_activity replay synth synth-board pnr build jtag-check jtag-fifo-watch flash sram \
-	program test test_host test-synth test-pnr test-bit test-flash test-sram clean sim_unit
+	program test test_host verify-peq test-synth test-pnr test-bit test-flash test-sram clean sim_unit
 
 # ---- vendored ecp5-JTAGG files ----------------------------------------------
 # rtl/ecp5_jtagg_*.v, rtl/datapath_ila_bram.v, the tb_ecp5_jtagg_* /

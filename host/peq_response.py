@@ -175,6 +175,27 @@ def selfcheck():
     return 0
 
 
+def collect_peaks(e, bank, sweeps):
+    """Poll ch13 until all 64 (freq_idx, peak24) pairs have been seen.
+
+    Returns {freq_idx: peak24}.  Raises RuntimeError if the sweep does not
+    complete in `sweeps` window-times (typical cause: not a MEASURE=1
+    bitstream -- the ch13 signature is absent in normal builds).
+    """
+    peaks = {}
+    t0 = time.time()
+    sweep_time = 64 * STEP_SAMPLES / (2 * FS[bank])
+    deadline = sweeps * sweep_time * 2 + 5
+    while len(peaks) < 64 and time.time() - t0 < deadline:
+        d = decode(13, read32(e, 13)[0])
+        if d is not None:
+            peaks.setdefault(d["freq_idx"], d["peak24"])
+    if len(peaks) < 64:
+        raise RuntimeError("only %d/64 frequencies seen -- is this a "
+                           "MEASURE=1 bitstream?" % len(peaks))
+    return peaks
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--selfcheck", action="store_true",
@@ -201,17 +222,11 @@ def main():
         kind = "bypass" if (b0, b1, b2, a1, a2) == BYPASS else "active"
         print(f"band {band}: {kind}  B0={b0:#x}")
 
-    peaks = {}
-    t0 = time.time()
-    sweep_time = 64 * STEP_SAMPLES / (2 * FS[bank])
-    while len(peaks) < 64 and time.time() - t0 < args.sweeps * sweep_time * 2 + 5:
-        d = decode(13, read32(e, 13)[0])
-        if d is not None:
-            peaks.setdefault(d["freq_idx"], d["peak24"])
-
-    if len(peaks) < 64:
-        print(f"ERROR: only {len(peaks)}/64 frequencies seen -- is this a "
-              f"MEASURE=1 bitstream? (ch13 signature absent in normal builds)")
+    try:
+        peaks = collect_peaks(e, bank, args.sweeps)
+    except RuntimeError as exc:
+        print(f"ERROR: {exc} (ch13 signature absent in normal builds)",
+              file=sys.stderr)
         return 1
 
     print(f"\n{'f_Hz':>8} {'meas_dB':>8} {'design_dB':>9} {'delta':>7}")
