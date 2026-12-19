@@ -150,29 +150,6 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 
 （舊 `sync_2ff.v` 已刪除：最後四個實例被 `cdc_snapshot` 取代。）
 
-### tb/
-
-| 檔案 | 用途 |
-| --- | --- |
-| `bmc_check.v` | test-only 獨立 BMC decoder/checker；板級整合/replay TB 用 half-cell 取樣，encoder crosscheck 用 4x oversampling，不復用 DUT 編碼邏輯 |
-| `i2s_to_spdif_golden.v` | test-only 舊版 I2S/SPDIF reference，供 `spdif_tx` encoder 交叉比對（不進板級 bitstream） |
-| `tb_spdif_crosscheck.v` | 舊版 golden vs 共用 encoder：handoff 由 TB 自行產生（不參考 golden internals），逐 subframe 比對完整 28-bit payload、preamble、C bit、parity |
-| `tb_i2s_spdif_fifo.v` | **板級路徑整合 TB**（`make sim_board`）：獨立 BCLK 域灌 16-bit I2S，經 FIFO/PEQ/SPDIF；驗 L/R 路由、聲道順序、BMC 邊界、preamble、parity、V/U 與 underrun 接線 |
-| `tb_audio_passthrough.v` | **端到端音訊合約 TB**（`make sim_passthrough`）：X/Z 哨兵（critical 控制線不得為 unknown）、FIFO 讀指標必須前進、X/Y preamble 成對、decoded payload 不得為零、level 不得釘全滿。針對「合法但靜音 S/PDIF」bug class（2026-12-07） |
-| `tb_cdc_snapshot.v` | `cdc_snapshot` 單元 TB（`make sim_cdc`）：多 bit 來回不撕裂 |
-| `tb_p3_24bit_capture.v` | P3-2(A) 24-bit capture（`make sim_p3_2a`）：24-bit I2S → top-16 → PEQ → 輸出仍 16-bit + gain 224 |
-| `tb_spdif_debug.v` | `spdif_debug` 的 self-check（channel layout + payload 比對） |
-| `tb_jitter_mon.v` | `jitter_mon` 的仿真 testbench |
-| `replay_tb.v` | 文字檔回放至板級音訊路徑並輸出 VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
-| `tb_i2s_rx.v` | I2S 接收器已知樣本測試（`make sim_i2s_rx`） |
-| `tb_spdif_tx.v` / `tb_fifo_async.v` | 單元 testbench（手動 iverilog 編譯，Makefile 未整合） |
-| `tb_peq_engine.v` | `peq_engine` 單元自我檢查：impulse response（bit-exact vs Python 參考，級聯 == 舊單 biquad）、EF tail、DC mean、飽和、bank 切換；`make sim_peq` |
-| `tb_peq_coef_load.v` | `peq_coef_load` 自我檢查：framing、commit/keep/clear、busy retry、**JUPDATE level-width**（2/3 cycles 各 shift 一次）；`make sim_coef` |
-| `tb_peq_stereo.v` | `peq_stereo` 自我檢查：交錯 L/R 下 1 kHz +3 dB、2 kHz 近平坦、靜音聲道無串音；`make sim_peq` |
-| `tb_i2s_input_mon.v` | `i2s_input_mon` 自我檢查：peak 只追正值、clip/jump 計數、drop 飽和；`make sim_path` |
-| `tb_i2s_activity_led.v` | `i2s_activity_led` 自我檢查：正負振幅、靜音亮度底限、PWM 極性及無樣本衰減；`make sim_activity` |
-| `tb_fifo_read_ctrl.v` | `fifo_read_ctrl` 自我檢查：level-prefill、underfill 重新等待、`rd_valid` gate、underrun 飽和、level min/max；`make sim_path` |
-
 ### host/ 與根目錄
 
 | 檔案 | 用途 |
