@@ -102,9 +102,10 @@ def load_coeffs(coeffs_file):
 
 
 def dds_lut():
-    """The DDS sine LUT, sign-corrected; read once per invocation."""
+    """The DDS sine LUT, sign-extended to signed 16-bit (matches RTL `reg signed [15:0]`)."""
     with open("rtl/dds_lut_1024x16.hex") as f:
-        return [int(x, 16) for x in f.read().split()]
+        raw = [int(x, 16) for x in f.read().split()]
+    return [x - 0x10000 if x >= 0x8000 else x for x in raw]
 
 
 def dds_in_peak(f_idx, bank, lut):
