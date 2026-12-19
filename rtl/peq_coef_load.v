@@ -52,7 +52,7 @@ module peq_coef_load #(
     localparam [6:0] IDX_ABORT      = 7'h6C;
     localparam [6:0] IDX_COMMIT     = 7'h6F;
     localparam [6:0] IDX_COMMIT_CLR = 7'h6D;
-    localparam [6:0] N_CHUNKS       = 7'd69;   // ceil(N_BITS/7) for N_BITS=480
+    localparam [6:0] N_CHUNKS       = 7'((N_BITS + 6) / 7);   // ceil(N_BITS/7)
 
     // ---- JTCK domain: shift register + commit request ----------------------
     /* verilator lint_off PROCASSINIT */
@@ -76,17 +76,9 @@ module peq_coef_load #(
     // coefficient images arrived bit-shifted into self-oscillation.
     wire commit_edge = er2_commit & ~commit_d;
     always @(posedge jclk) begin
-        commit_d  <= er2_commit;
-    end
-
-    always @(posedge jclk) begin
+        commit_d <= er2_commit;
         if (commit_edge) begin
             commit_cnt <= commit_cnt + 8'd1;
-        end
-    end
-
-    always @(posedge jclk) begin
-        if (commit_edge) begin
             if (er2_wdata == IDX_START) begin
                 in_load <= 1'b1;
                 armed   <= 1'b0;
@@ -145,11 +137,6 @@ module peq_coef_load #(
         end
     end
 
-    // TEMP debug: {in_load, armed, clr_sticky, req_toggle, req_sync,
-    //               req_meta, req_handled, req_clr, cnt[6:0], 8'h5A}
-
-    // TEMP debug: {in_load, armed, clr_sticky, req_toggle, req_sync,
-    //               req_meta, req_handled, req_clr, cnt[6:0], 8'h5A}
     // TEMP debug: ch13 captures dbg[29:24] + dbg[23:8]
     //   [29:24] = {armed, in_load, clr_sticky, commit_cnt[7:5]}
     //   [23:8]  = {commit_cnt[4:0], sr[479:464]}

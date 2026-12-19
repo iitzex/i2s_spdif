@@ -29,7 +29,7 @@ import sys
 import time
 from pathlib import Path
 
-from jtag_common import write_er2
+from jtag_common import open_jtag, write_er2
 
 PEQ_RTL = "rtl/peq_stereo.v"
 COEF_RE = re.compile(r"\b(B0|B1|B2|A1|A2)(_48)?\b\s*=\s*24'sh([0-9A-Fa-f]{6})")
@@ -39,6 +39,10 @@ N_BITS = N_BANKS * N_BANDS * N_SEL * 24
 N_CHUNKS = (N_BITS + 6) // 7            # 69
 
 IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR = 0x6E, 0x6C, 0x6F, 0x6D
+# chunks whose value is one of these: the DEBUG decodes them as commands, so
+# their ER2 readback differs from the payload by design (0x7F = auto-rotate
+# => channel reads 0) -- skip the readback check for them
+COMMAND_CODES = {IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR, 0x7F}
 
 
 def rtl_image(path=PEQ_RTL):
@@ -111,9 +115,7 @@ def parse_override(spec, img):
     bank, band, name = int(m.group(1)), int(m.group(2)), m.group(3)
     val = int(m.group(4), 0)
     # hex input is the raw 24-bit pattern: interpret bit23 as sign
-    if not m.group(4).lstrip('-').lower().startswith('0x'):
-        pass                               # decimal: already signed
-    elif 0x800000 <= val < 0x1000000:
+    if m.group(4).lstrip('-').lower().startswith('0x') and 0x800000 <= val < 0x1000000:
         val -= 1 << 24                     # two's complement 24-bit
     if not (0 <= bank < N_BANKS and 0 <= band < N_BANDS):
         raise ValueError(f"bank/band out of range in '{spec}'")
@@ -230,20 +232,12 @@ def main():
         print("saved image to %s" % args.save)
 
     v = pack(img)
-    from jtag_common import open_jtag
     e = open_jtag()
 
-    ok, e = write_er2(e, IDX_START)
-    if not ok:
-        print("ERROR: ER2 start write failed", file=sys.stderr)
-        return 1
     # whole-image retries: a USB hiccup mid-stream loses a chunk silently
     # (verify=False, count framing), and a partial image = garbage
     # coefficients (possibly self-oscillating).  Restarting the framing
     # with 0x6E is idempotent, so just redo the whole image.
-    # chunks whose value is a command code: their readback differs by
-    # design (0x7F enables auto-rotate => channel reads 0), skip checking
-    COMMAND_CODES = {IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR, 0x7F}
     for attempt in range(3):
         ok, e = write_er2(e, IDX_START)
         if not ok:

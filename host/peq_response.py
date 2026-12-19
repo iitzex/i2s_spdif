@@ -61,16 +61,19 @@ def load_banks(path=PEQ_RTL):
     return banks
 
 
-def dds_in_peak(f_idx, bank):
+def dds_lut():
+    """The DDS sine LUT, sign-corrected; read once per invocation."""
+    with open("rtl/dds_lut_1024x16.hex") as f:
+        return [int(x, 16) for x in f.read().split()]
+
+
+def dds_in_peak(f_idx, bank, lut):
     """Peak of the DDS sample sequence over the peak window (post-settle),
     computed exactly like the RTL (phase accumulator + LUT)."""
     Fs = FS[bank]
     word = round(FREQS[f_idx] * (1 << 32) / Fs)
     phase = 0
     peak = 0
-    with open("rtl/dds_lut_1024x16.hex") as f:
-        lut = [int(x, 16) for x in f.read().split()]
-    lut = [v - (1 << 16) if v >= (1 << 15) else v for v in lut]
     for n in range(STEP_SAMPLES):
         if n >= SETTLE_SAMPLES:
             s = lut[(phase >> 22) & 0x3FF] << AMP_SHIFT
@@ -94,6 +97,7 @@ def main():
                     help="number of sweep windows to collect (default 3)")
     args = ap.parse_args()
     banks = load_banks()
+    lut = dds_lut()
 
     e = open_jtag()
     fs = decode(12, read32(e, 12)[0])
@@ -118,7 +122,7 @@ def main():
     print(f"\n{'f_Hz':>8} {'meas_dB':>8} {'design_dB':>9} {'delta':>7}")
     worst = 0.0
     for i in range(64):
-        in_pk = dds_in_peak(i, bank)
+        in_pk = dds_in_peak(i, bank, lut)
         meas = 20 * math.log10(peaks[i] / in_pk) if peaks[i] else -999
         des = design_db(i, bank, banks)
         delta = meas - des
