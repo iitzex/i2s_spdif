@@ -2,9 +2,11 @@
 """Load PEQ coefficients into the running FPGA over JTAG (P5.2).
 
 Protocol (rtl/peq_coef_load.v): ER2 writes on the reserved indices
-  0x6E start a load, then 69 raw 7-bit data chunks (count-based framing),
-  0x6F commit (filter state kept), 0x6D commit + state clear,
-  0x6C abort a partial load.
+  0x6E start a load, then 69 raw 7-bit data chunks (count-based framing:
+  every value is data except 0x6E, which restarts the framing -- the
+  whole-image retry relies on this, and images containing a 0x6E chunk
+  are rejected up front), 0x6F commit (filter state kept),
+  0x6D commit + state clear.
 
 The coefficient image is 480 bits: group g = bank*2 + band occupies bits
 [g*120 +: 120], and within a group the five 24-bit coefficients sit
@@ -41,7 +43,10 @@ N_CHUNKS = (N_BITS + 6) // 7            # 69
 IDX_UNLOCK, IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR = 0x6B, 0x6E, 0x6C, 0x6F, 0x6D
 # chunks whose value is one of these: the DEBUG decodes them as commands, so
 # their ER2 readback differs from the payload by design (0x7F = auto-rotate
-# => channel reads 0) -- skip the readback check for them
+# => channel reads 0) -- skip the readback check for them.  (0x6B/0x6C as
+# DATA chunks are consumed as data by the loader; only the readback skip
+# applies here.  0x6E as a data chunk is impossible: pack() + the pre-flight
+# below reject such images, because 0x6E restarts the loader framing.)
 COMMAND_CODES = {IDX_UNLOCK, IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR, 0x7F}
 
 
@@ -232,6 +237,17 @@ def main():
         print("saved image to %s" % args.save)
 
     v = pack(img)
+
+    # pre-flight: 0x6E is the only value the loader framing cannot carry as
+    # data (it restarts the framing).  0x6B/0x6C are consumed as data; only
+    # 0x6E would silently mis-frame the image, so reject it loudly here.
+    chunks = [(v >> (7 * (N_CHUNKS - 1 - k))) & 0x7F for k in range(N_CHUNKS)]
+    if IDX_START in chunks:
+        print("ERROR: image contains a 0x6E (START) chunk at index %d -- "
+              "count-based framing cannot carry it; adjust the coefficients"
+              % chunks.index(IDX_START), file=sys.stderr)
+        return 1
+
     e = open_jtag()
 
     # whole-image retries: a USB hiccup mid-stream loses a chunk silently
@@ -253,7 +269,7 @@ def main():
             # (69 x 7 = 483 slots for 480 bits); the pad must be at the
             # stream HEAD: a tail pad would shift the whole image up 3 bits
             # (every coefficient x8 -> self-oscillation, found on board)
-            chunk = (v >> (7 * (N_CHUNKS - 1 - k))) & 0x7F
+            chunk = chunks[k]
             # single-attempt write; the readback (an ER2 read does NOT
             # commit, so it is safe inside load mode) verifies the byte
             ok, e = write_er2(e, chunk, verify=False)

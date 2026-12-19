@@ -11,10 +11,17 @@
 //         non-command write re-locks (a stray config-bitstream commit can
 //         no longer start a load or commit garbage)
 //   0x6E: start a load -- the NEXT 69 ER2 writes are raw 7-bit data chunks
-//         (count-based framing, so data chunks may equal any command value)
+//         (count-based framing): every value is data EXCEPT 0x6E, which
+//         restarts the framing at chunk 0 (the host's whole-image retry
+//         relies on this; images containing a 0x6E chunk cannot be carried
+//         and peq_load.py rejects them up front).  0x6B/0x6C during a load
+//         are data -- this is what makes count-based framing hold for
+//         arbitrary coefficient bits (2026-12-19 framing bug: the old
+//         command-first decode swallowed them, so e.g. the compiled-defaults
+//         image, which contains a 0x6C chunk, silently never committed and
+//         a bare `peq_load.py --clear-state` kept the previous coefficients)
 //   0x6F: commit -- active <= shift register, filter state KEPT
 //   0x6D: commit -- active <= shift register, state clear requested
-//   0x6C: abort a partial load
 // The image is N_BITS wide (N_BANKS*N_BANDS*5*24 = 480 for 2x2), sent
 // MSB-first in ceil(N_BITS/7) = 69 chunks; the first chunk carries
 // (69*7 - N_BITS) = 3 zero pad bits.
@@ -68,7 +75,6 @@ module peq_coef_load #(
 );
 
     localparam [6:0] IDX_START      = 7'h6E;
-    localparam [6:0] IDX_ABORT      = 7'h6C;
     localparam [6:0] IDX_COMMIT     = 7'h6F;
     localparam [6:0] IDX_COMMIT_CLR = 7'h6D;
     localparam [6:0] IDX_UNLOCK     = 7'h6B;
@@ -134,25 +140,28 @@ module peq_coef_load #(
 
             if (wr_edge) begin
                 commit_cnt <= commit_cnt + 8'd1;
-                if (wr_data == IDX_UNLOCK) begin
+                if (in_load) begin
+                    // count-based framing: only 0x6E is special here (it
+                    // restarts the framing -- the host's whole-image retry
+                    // relies on that); every other value, command-looking
+                    // or not, is data
+                    if (wr_data == IDX_START) begin
+                        cnt <= 7'd0;
+                    end else begin
+                        sr <= {sr[N_BITS-8:0], wr_data};
+                        if (cnt == N_CHUNKS - 7'd1) begin
+                            in_load <= 1'b0;
+                            armed   <= 1'b1;
+                        end else begin
+                            cnt <= cnt + 7'd1;
+                        end
+                    end
+                end else if (wr_data == IDX_UNLOCK) begin
                     unlocked <= 1'b1;
                 end else if (unlocked && wr_data == IDX_START) begin
                     in_load <= 1'b1;
                     armed   <= 1'b0;
                     cnt     <= 7'd0;
-                end else if (unlocked && wr_data == IDX_ABORT) begin
-                    unlocked <= 1'b0;
-                    in_load  <= 1'b0;
-                    armed    <= 1'b0;
-                end else if (unlocked && in_load) begin
-                    // count-based framing: every value is data here
-                    sr <= {sr[N_BITS-8:0], wr_data};
-                    if (cnt == N_CHUNKS - 7'd1) begin
-                        in_load <= 1'b0;
-                        armed   <= 1'b1;
-                    end else begin
-                        cnt <= cnt + 7'd1;
-                    end
                 end else if (unlocked && armed && wr_data == IDX_COMMIT) begin
                     unlocked <= 1'b0;
                     req_pend <= 1'b1;

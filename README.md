@@ -89,7 +89,8 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
   最終 24→16 截斷點加 TPDF dither（`TPDF_DITHER` 預設開）。
 - **PEQ 多頻段 + runtime 係數**：`peq_engine` 每聲道 N_BANDS 級聯，共用一顆
   24×24 乘法器分時復用（DSP 18→12）；係數經 ER2 reserved indices
-  （0x6C–0x6F）由 `host/peq_load.py` runtime 載入，POR = 編譯常數，
+  （0x6B–0x6F，見下方 reserved indices 表）由 `host/peq_load.py` runtime
+  載入，POR = 編譯常數，
   詳見 [Runtime EQ 調校](#runtime-eq-調校)。JTAGG 的 JUPDATE 是 LEVEL
   （fast path 可跨兩個 jtck edge），loader 內已 edge-detect——直餵 level
   會每寫入位移兩次（zero 影像碰巧活、真係數 self-oscillate，2026-12-19）。
@@ -131,7 +132,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `i2s_input_mon.v` | BCLK 域輸入統計（peak / clip / drop / jump），飽和計數，只給 JTAG；取樣自進 FIFO 的 top-16（`fifo_wr16`） |
 | `fifo_read_ctrl.v` | core 域 **level-based prefill gate**（`PREFILL_WORDS`/`UNDERFILL_WORDS`）+ 真 underrun 計數（`tx_underrun`）+ `level_min/level_max` telemetry |
 | `peq_engine.v` | 多頻段 PEQ 核心：每聲道 N_BANDS 級聯 TDF2 biquad（Q8.15、48-bit accumulator、1st-order EF），**單一共用 24×24 乘法器分時復用**（每 band 7 cycles）；輸出 `busy` 與 TEMP `dbg`（FSM state） |
-| `peq_coef_load.v` | runtime 係數載入：ER2 0x6C–0x6F 協定（count-based framing）、JTCK→core CDC（busy-gated atomic copy）、POR = 編譯常數、commit 可附 state clear |
+| `peq_coef_load.v` | runtime 係數載入：ER2 0x6B–0x6F 協定（count-based framing；load 中僅 0x6E 特殊 = restart，其餘皆為 data）、JTCK→core CDC（busy-gated atomic copy）、POR = 編譯常數、commit 可附 state clear |
 | `peq_stereo.v` | 板級 PEQ 外殼：以**真實 channel bit** 選 L/R 獨立狀態；串接 `peq_coef_load`（runtime 係數）與 `peq_engine`（級聯濾波）；輸出 `sample_ch_out`（跟樣本同 pipeline）與 `dbg_peq_clip`（左右飽和取 max）。共用一組狀態會讓實際 Fs 變 88.2 kHz（+3 dB 跑到 2 kHz）並造成左右串音 |
 | `fs_detect.v` | 以 CLK25 量 LRCK 週期分類 44.1/48 kHz，PEQ 係數 bank 選擇（偵測消失時保留 last bank） |
 | `i2s_activity_led.v` | I2S 樣本振幅轉為 U16 active-low PWM 音量燈；無新樣本時平滑衰減 |
@@ -360,10 +361,10 @@ channel select）：
 
 | index | 語意 |
 | --- | --- |
-| `0x6B` | PEQ 係數載入：**unlock**（後續命令需要它；防 config bitstream 的隨機 ER2 traffic 誤觸） |
-| `0x6C` | PEQ 係數載入：abort 部分載入 |
+| `0x6B` | PEQ 係數載入：**unlock**（後續命令需要它；防 config bitstream 的隨機 ER2 traffic 誤觸）。load 進行中時是資料 chunk |
 | `0x6D` | PEQ 係數載入：commit（+ filter state clear） |
-| `0x6E` | PEQ 係數載入：start；後續 69 個 ER2 寫入 = 7-bit 資料 chunk（count-based framing） |
+| `0x6E` | PEQ 係數載入：start；後續 69 個 ER2 寫入 = 7-bit 資料 chunk（count-based framing；load 中再寫 = restart framing，host 整串重試依賴它。資料 chunk 不得為 0x6E，`peq_load.py` 會預先拒絕） |
+| `0x6F` | PEQ 係數載入：commit（filter state 保留） |
 | `0x6F` | PEQ 係數載入：commit（filter state 保留） |
 | `0x70`–`0x77` | ILA 控制：觸發源選擇 / arm（見 `host/ila_ctl.py`） |
 | `0x7F` | auto-rotate 模式（channel 從 0 輪掃） |
@@ -503,6 +504,14 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
   `write_er2 ok: True`、`read32(ch3)=0xC3580001`（非 ch0）、ch12
   `Fs=44169.6 Hz bank=0`、ch13 sweep 可解碼，stage2/3 的 69-chunk load 也成功。
   回滾：`git revert 07bc0cb`（會回到 placement-sensitive 版本，不建議）。
+- **Loader count-framing bug（decode 順序）**：command-first decode 會把
+  載入中的資料 chunk `0x6B/0x6C` 吃成 unlock/abort——compiled-defaults
+  image 恰好含一個 `0x6C` chunk，因此 bare `peq_load.py --clear-state`
+  從未真正 commit（靜默 no-op；恰好在 POR 後執行才沒被發現）。修正後
+  `in_load` 優先：僅 `0x6E` restart，其餘皆為 data；`0x6C` 的 abort 語意
+  移除（host 從不送、load 外語意與 re-lock 相同），host 對含 `0x6E`
+  chunk 的影像預先拒絕。TB 回歸：0x6B/0x6C 當 data、0x6E restart、
+  tight-pair 完整影像 bit-exact。
 
 ## 驗證紀錄（2026-12-07）
 

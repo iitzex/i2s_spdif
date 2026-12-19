@@ -5,7 +5,9 @@
 // (bit order included); commit is retried while the engine is busy;
 // commit-with-clear raises and then drops clr_sticky at the next sample pop;
 // a commit without a clear leaves clr_sticky at 0; back-to-back toggle
-// writes are each consumed exactly once.
+// writes are each consumed exactly once; count framing carries 0x6B/0x6C as
+// data during a load (2026-12-19 framing-bug regression); a 0x6E mid-load
+// restarts the framing cleanly (the host's whole-image retry path).
 //
 // The TB drives the toggle/data handshake directly (as the jtck shim in
 // ecp5_jtagg_debug produces it).  The JUPDATE level-width behavior is
@@ -85,16 +87,23 @@ module tb_peq_coef_load;
         end
     endtask
 
-    // send a 480-bit image MSB-first in 7-bit chunks (3 zero pad bits first)
-    task send_image(input [N_BITS-1:0] img);
+    // send the 69 raw data chunks of an image (MSB-first, 3 pad bits first)
+    task send_chunks(input [N_BITS-1:0] img);
         integer k;
         reg [482:0] padded;
         begin
-            er2_write(7'h6B);                      // unlock
-            er2_write(7'h6E);                      // start: enter load mode
             padded = {3'b000, img};
             for (k = 0; k < 69; k = k + 1)
                 er2_write(padded >> (7*(68-k)));   // truncates to 7 bits
+        end
+    endtask
+
+    // full load sequence: unlock + start + the 69 data chunks
+    task send_image(input [N_BITS-1:0] img);
+        begin
+            er2_write(7'h6B);                      // unlock
+            er2_write(7'h6E);                      // start: enter load mode
+            send_chunks(img);
         end
     endtask
 
@@ -230,6 +239,90 @@ module tb_peq_coef_load;
                 errors = errors + 1;
             end else
                 $display("ok    tight pair consumed exactly once each");
+
+            // finish this load: 67 more chunks + commit; the assembled image
+            // must land bit-exactly (the tight-pair chunks are part of it)
+            begin
+                reg [482:0] stream;
+                reg [N_BITS-1:0] img_exp;
+                integer k;
+                stream = 483'd0;
+                stream = {stream[475:0], 7'h11};     // chunk 0 (tight pair)
+                stream = {stream[475:0], 7'h22};     // chunk 1 (tight pair)
+                for (k = 2; k < 69; k = k + 1) begin
+                    er2_write(7'd3 + k[5:0]);        // < 0x6B: pure data
+                    stream = {stream[475:0], 7'd3 + k[5:0]};
+                end
+                er2_write(7'h6F);                    // commit
+                repeat (10) @(posedge clk);
+                #1;
+                img_exp = stream[N_BITS-1:0];
+                if (active !== img_exp) begin
+                    $display("ERROR tight-pair load: active=%h expected %h",
+                             active, img_exp);
+                    errors = errors + 1;
+                end else
+                    $display("ok    tight-pair load completes bit-exact");
+            end
+        end
+
+        // ---- 8. count framing: 0x6B / 0x6C are DATA during a load --------
+        // (2026-12-19 framing-bug regression: the old command-first decode
+        // swallowed them, so a data chunk equal to 0x6C silently aborted the
+        // load and the commit was ignored -- e.g. the compiled-defaults
+        // image contains a 0x6C chunk, which made a bare `peq_load.py
+        // --clear-state` a silent no-op)
+        begin
+            reg [482:0] stream;
+            reg [N_BITS-1:0] img_exp;
+            reg [6:0] c;
+            integer k;
+            stream = 483'd0;
+            er2_write(7'h6B);                    // unlock
+            er2_write(7'h6E);                    // start
+            for (k = 0; k < 69; k = k + 1) begin
+                c = (k == 8'd30) ? 7'h6B :
+                    (k == 8'd40) ? 7'h6C : 7'd1 + k[5:0];
+                er2_write(c);
+                stream = {stream[475:0], c};
+            end
+            er2_write(7'h6F);                    // commit
+            repeat (10) @(posedge clk);
+            #1;
+            img_exp = stream[N_BITS-1:0];
+            if (active !== img_exp) begin
+                $display("ERROR 0x6B/0x6C data chunks: active=%h expected %h",
+                         active, img_exp);
+                errors = errors + 1;
+            end else
+                $display("ok    0x6B/0x6C chunks are data during a load");
+        end
+
+        // ---- 9. 0x6E during a load restarts the framing (host retry) -----
+        begin
+            reg [N_BITS-1:0] img4;
+            integer k;
+            img4 = {N_BITS{1'b0}};
+            for (w = 0; w < 20; w = w + 1)
+                img4[w*24 +: 24] = 24'h500000 + w;
+            er2_write(7'h6B);                    // unlock
+            er2_write(7'h6E);                    // start
+            for (k = 0; k < 10; k = k + 1)
+                er2_write(7'd5);                 // junk data (not 0x6E)
+            er2_write(7'h6E);                    // restart: cnt back to 0
+            send_chunks(img4);
+            er2_write(7'h6F);                    // commit
+            repeat (10) @(posedge clk);
+            #1;
+            for (w = 0; w < 20; w = w + 1) begin
+                if (active[w*24 +: 24] !== 24'h500000 + w) begin
+                    $display("ERROR restart word %0d: %h expected %h",
+                             w, active[w*24 +: 24], 24'h500000 + w);
+                    errors = errors + 1;
+                end
+            end
+            if (errors == 0)
+                $display("ok    0x6E restart during a load re-frames cleanly");
         end
 
         if (errors == 0)
