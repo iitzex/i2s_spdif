@@ -179,7 +179,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
 | `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read 與 auto-rotate burst）、`write_er2`（reserved-index 控制寫入，含 verify=False 模式） |
 | `host/peq_load.py` | **runtime EQ 調校**：`--set`/`--show`/`--save`/`--load`（JSON preset）/`--clear-state`/`--selfcheck`（打包黃金檢查） |
-| `host/peq_response.py` | MEASURE build 掃頻量測：實測 PEQ 響應 vs 量化係數的解析 model（max delta 報表） |
+| `host/peq_response.py` | MEASURE build 掃頻量測：實測 PEQ 響應 vs 量化係數的解析 model（max delta 報表）；`--selfcheck` 檢查 signed LUT + cascade 黃金值，已併入 `make test` |
 | `host/ila_read.py` | BRAM ILA capture 讀出（fast 長 scan 與 `--slow` 逐字模式） |
 | `host/ila_ctl.py` | ILA 觸發源選擇 / arm / 狀態（ER2 0x70–0x77 控制通道） |
 | `Makefile` | `make lint`、仿真、板級 synth / build / flash / sram |
@@ -480,6 +480,14 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
   → 輸出 = dither 噪音底（±1 LSB16）、clip 歸零；預設載回 → 音樂恢復。
 - **P1 TPDF dither**：24→16 截斷點 ±1 LSB16 三角分佈；板上 zero-B 載入後
   ch6 = 0/±1 直接可見。
+- **PEQ response model / cascade**：`peq_response.py` 曾把 signed 16-bit DDS
+  LUT 當 unsigned 讀，input peak 翻倍而產生固定 -6 dB 偏移（形狀仍正確）。
+  改為 sign extension 後，bypass / J-pop / stage2（jpop×peaking）/
+  stage3（peaking×peaking）的板測 `max |delta|` 分別為
+  `0.00 / 0.01 / 0.02 / 0.03 dB`。`--selfcheck` 已把
+  signed LUT peak（`2097088` = `32767 << 6`）與 977.4 Hz cascade 黃金值
+  （jpop `-2.48 dB`、jpop×peaking `+2.59 dB`、peaking×peaking `+10.13 dB`）
+  加入 `make test`，防止同一 bug 復發。
 
 ## 驗證紀錄（2026-12-07）
 
@@ -579,7 +587,11 @@ PYTHONPATH=host python3 host/peq_load.py --load my-eq.json --clear-state
 PYTHONPATH=host python3 host/peq_load.py --clear-state
 # 自我檢查（打包/框架黃金檢查，非循環）
 PYTHONPATH=host python3 host/peq_load.py --selfcheck
+# peq_response host model 自我檢查（signed LUT + cascade 黃金值）
+PYTHONPATH=host python3 host/peq_response.py --selfcheck
 ```
+
+`make test` 會同時跑 RTL/Lint 仿真與上述兩個 host selfcheck，不需 JTAG。
 
 注意事項：
 

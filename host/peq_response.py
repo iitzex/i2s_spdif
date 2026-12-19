@@ -11,7 +11,7 @@ offline (same phase accumulator + LUT as the RTL) so that
     |H| = measured_out_peak / expected_in_peak
 recovers the true response despite per-frequency sample-grid undershoot.
 
-Usage: python3 peq_response.py [--sweeps 3]
+Usage: python3 peq_response.py [--sweeps 3 | --selfcheck]
 """
 import argparse
 import cmath
@@ -137,14 +137,56 @@ def design_db(f_idx, bank, coeffs):
     return 20 * math.log10(mag) if mag else float('-inf')
 
 
+def selfcheck():
+    """Non-circular goldens for the host-side measurement model.
+
+    LUT goldens come from the RTL contract (`reg signed [15:0]` LUT, `<<< 6`):
+    reading the hex as unsigned doubles the input peak and produces the
+    constant -6 dB error seen on 2026-12-19.  Cascade goldens are the board
+    sweep results at the log-spaced point nearest 1 kHz (977.4 Hz), so they
+    are external evidence, not values recomputed by `design_db()`.
+    """
+    lut = dds_lut()
+    assert len(lut) == LUT_N, f"LUT length {len(lut)} != {LUT_N}"
+    assert min(lut) == -32767, f"LUT min {min(lut)} != -32767 (signed 16-bit)"
+    assert max(lut) == 32767, f"LUT max {max(lut)} != 32767 (signed 16-bit)"
+    assert dds_in_peak(0, 0, lut) == 2097088, (
+        f"dds_in_peak(100 Hz) = {dds_in_peak(0, 0, lut)}, expected 2097088 "
+        "(32767 << 6); unsigned LUT would give 4181440")
+
+    idx_1k = 30                         # FREQS[30] = 977.4 Hz
+    jpop_band0 = (24099, -38296, 17983, -49482, 21606)
+    peak_band = (30671, -56038, 25940, -62264, 30133)
+    cases = (
+        ("jpop",   {0: {0: jpop_band0,  1: BYPASS}},
+                   -2.48),              # board: -2.48 dB @ 977.4 Hz
+        ("stage2", {0: {0: jpop_band0,  1: peak_band}},
+                   +2.59),              # board: +2.59 dB
+        ("stage3", {0: {0: peak_band,   1: peak_band}},
+                   +10.13),             # board: +10.13 dB (two active bands)
+    )
+    for name, coeffs, expected_db in cases:
+        got = design_db(idx_1k, 0, coeffs)
+        assert abs(got - expected_db) <= 0.02, (
+            f"{name}: design @ {FREQS[idx_1k]:.1f} Hz = {got:+.3f} dB, "
+            f"board golden {expected_db:+.2f} dB")
+
+    print("selfcheck OK: signed LUT peak + cascade goldens match the board sweep")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--selfcheck", action="store_true",
+                    help="check signed LUT + cascade goldens, then exit")
     ap.add_argument("--sweeps", type=int, default=3,
                     help="number of sweep windows to collect (default 3)")
     ap.add_argument("--coeffs FILE", dest="coeffs", metavar="FILE",
                     help="preset JSON (peq_load.py format) to model instead "
                          "of the RTL/state default")
     args = ap.parse_args()
+    if args.selfcheck:
+        return selfcheck()
     coeffs, src = load_coeffs(args.coeffs)
     print("coeffs source:", src)
     lut = dds_lut()

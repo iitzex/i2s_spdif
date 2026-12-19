@@ -247,7 +247,13 @@ lint:
 	verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) || true
 	@verilator --lint-only -Wall -DSIM --Wno-fatal --top-module $(TOP) $(LINT_SRC) 2>&1 | grep -c '%Warning' | xargs -I{} echo "lint warnings: {}"
 
-test: lint sim sim_ila sim_peq sim_coef sim_clkmon sim_jitter sim_fs sim_dds sim_dither
+test: lint sim sim_ila sim_peq sim_coef sim_clkmon sim_jitter sim_fs sim_dds sim_dither test_host
+
+# ---- host-side model goldens (no JTAG / bitstream needed) ------------------
+# Catches the unsigned-DDS-LUT bug that silently added a constant -6 dB
+# offset to peq_response.py, plus cascade-model drift.
+test_host:
+	PYTHONPATH=host python3 host/peq_response.py --selfcheck
 
 # ---- P3-2 (A) 24-bit capture -> top16 + PEQ + out16 + gain224 --------------
 P32_TB  = tb/tb_p3_24bit_capture.v
@@ -425,7 +431,7 @@ clean:
 	rm -f $(UNIT_BINS) *.vcd replay_trigger.txt
 
 .PHONY: all sim sim_i2s_rx sim_passthrough sim_crosscheck cross16 cross24 cross16d cross24d sim_debug sim_ila sim_jitter sim_clkmon sim_peq sim_path sim_activity replay synth synth-board pnr build jtag-check jtag-fifo-watch flash sram \
-	program test-synth test-pnr test-bit test-flash test-sram clean sim_unit
+	program test test_host test-synth test-pnr test-bit test-flash test-sram clean sim_unit
 
 # ---- vendored ecp5-JTAGG files ----------------------------------------------
 # rtl/ecp5_jtagg_*.v, rtl/datapath_ila_bram.v, the tb_ecp5_jtagg_* /
