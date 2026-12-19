@@ -38,11 +38,11 @@ N_BANKS, N_BANDS, N_SEL = 2, 2, 5
 N_BITS = N_BANKS * N_BANDS * N_SEL * 24
 N_CHUNKS = (N_BITS + 6) // 7            # 69
 
-IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR = 0x6E, 0x6C, 0x6F, 0x6D
+IDX_UNLOCK, IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR = 0x6B, 0x6E, 0x6C, 0x6F, 0x6D
 # chunks whose value is one of these: the DEBUG decodes them as commands, so
 # their ER2 readback differs from the payload by design (0x7F = auto-rotate
 # => channel reads 0) -- skip the readback check for them
-COMMAND_CODES = {IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR, 0x7F}
+COMMAND_CODES = {IDX_UNLOCK, IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR, 0x7F}
 
 
 def rtl_image(path=PEQ_RTL):
@@ -239,6 +239,10 @@ def main():
     # coefficients (possibly self-oscillating).  Restarting the framing
     # with 0x6E is idempotent, so just redo the whole image.
     for attempt in range(3):
+        ok, e = write_er2(e, IDX_UNLOCK)         # unlock (0x6B)
+        if not ok:
+            print("ERROR: unlock write failed", file=sys.stderr)
+            return 1
         ok, e = write_er2(e, IDX_START)
         if not ok:
             print("ERROR: start write failed", file=sys.stderr)

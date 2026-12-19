@@ -52,6 +52,7 @@ module peq_coef_load #(
     localparam [6:0] IDX_ABORT      = 7'h6C;
     localparam [6:0] IDX_COMMIT     = 7'h6F;
     localparam [6:0] IDX_COMMIT_CLR = 7'h6D;
+    localparam [6:0] IDX_UNLOCK     = 7'h6B;
     localparam integer N_CHUNKS_I = (N_BITS + 6) / 7;   // ceil(N_BITS/7) = 69
     localparam [6:0]  N_CHUNKS    = N_CHUNKS_I[6:0];
 
@@ -61,6 +62,7 @@ module peq_coef_load #(
     reg              in_load    = 1'b0;   // count-based data framing active
     reg [6:0]        cnt        = 7'd0;
     reg              armed      = 1'b0;   // full image shifted, ready to commit
+    reg              unlocked   = 1'b0;   // 0x6B seen; commands require it
     reg              req_toggle = 1'b0;
     reg              req_clr    = 1'b0;   // commit flavor: clear state
     /* verilator lint_on PROCASSINIT */
@@ -80,14 +82,17 @@ module peq_coef_load #(
         commit_d <= er2_commit;
         if (commit_edge) begin
             commit_cnt <= commit_cnt + 8'd1;
-            if (er2_wdata == IDX_START) begin
+            if (er2_wdata == IDX_UNLOCK) begin
+                unlocked <= 1'b1;
+            end else if (unlocked && er2_wdata == IDX_START) begin
                 in_load <= 1'b1;
                 armed   <= 1'b0;
                 cnt     <= 7'd0;
-            end else if (er2_wdata == IDX_ABORT) begin
-                in_load <= 1'b0;
-                armed   <= 1'b0;
-            end else if (in_load) begin
+            end else if (unlocked && er2_wdata == IDX_ABORT) begin
+                unlocked <= 1'b0;
+                in_load  <= 1'b0;
+                armed    <= 1'b0;
+            end else if (unlocked && in_load) begin
                 // count-based framing: every value is data here
                 sr <= {sr[N_BITS-8:0], er2_wdata[6:0]};
                 if (cnt == N_CHUNKS - 7'd1) begin
@@ -96,12 +101,16 @@ module peq_coef_load #(
                 end else begin
                     cnt <= cnt + 7'd1;
                 end
-            end else if (armed && er2_wdata == IDX_COMMIT) begin
+            end else if (unlocked && armed && er2_wdata == IDX_COMMIT) begin
+                unlocked   <= 1'b0;
                 req_toggle <= ~req_toggle;
                 req_clr    <= 1'b0;
-            end else if (armed && er2_wdata == IDX_COMMIT_CLR) begin
+            end else if (unlocked && armed && er2_wdata == IDX_COMMIT_CLR) begin
+                unlocked   <= 1'b0;
                 req_toggle <= ~req_toggle;
                 req_clr    <= 1'b1;
+            end else begin
+                unlocked <= 1'b0;   // any other commit: back to locked
             end
         end
     end

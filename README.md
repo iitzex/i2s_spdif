@@ -359,6 +359,7 @@ channel select）：
 
 | index | 語意 |
 | --- | --- |
+| `0x6B` | PEQ 係數載入：**unlock**（後續命令需要它；防 config bitstream 的隨機 ER2 traffic 誤觸） |
 | `0x6C` | PEQ 係數載入：abort 部分載入 |
 | `0x6D` | PEQ 係數載入：commit（+ filter state clear） |
 | `0x6E` | PEQ 係數載入：start；後續 69 個 ER2 寫入 = 7-bit 資料 chunk（count-based framing） |

@@ -73,6 +73,7 @@ module tb_peq_coef_load;
         integer k;
         reg [482:0] padded;
         begin
+            er2_write_level(7'h6B, cycles);        // unlock
             er2_write_level(7'h6E, cycles);
             padded = {3'b000, img};
             for (k = 0; k < 69; k = k + 1)
@@ -97,6 +98,7 @@ module tb_peq_coef_load;
         integer k;
         reg [482:0] padded;
         begin
+            er2_write(7'h6B);                      // unlock
             er2_write(7'h6E);                      // start: enter load mode
             padded = {3'b000, img};
             for (k = 0; k < 69; k = k + 1)
@@ -182,6 +184,7 @@ module tb_peq_coef_load;
         end
 
         // ---- 5. commit-with-clear raises clr_sticky, dropped by a pop ----
+        er2_write(7'h6B);                        // unlock (test 4 cleared it)
         er2_write(7'h6D);                        // commit + clear (same image)
         repeat (6) @(posedge clk);               // CDC sync + copy
         #1;
