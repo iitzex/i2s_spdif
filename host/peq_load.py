@@ -98,13 +98,68 @@ def pack(img):
     return v
 
 
+def selfcheck():
+    """Non-circular regression for pack() and the chunk framing.
+
+    The board debugging session (2026-12-19) found two independent bugs the
+    original tests missed: the host's per-coefficient bit order was reversed
+    (self-oscillation on the board) and the loader double-shifted on the
+    JUPDATE level.  These goldens are HAND-DERIVED from the RTL layout, not
+    from pack() itself, so a future "fix" that flips an order fails here.
+    """
+    img = rtl_image()
+    img[(0, 0, 'B0')] = 0x005432        # the compiled B0 (already the value)
+    img[(1, 1, 'A2')] = 0x400001        # distinctive asymmetric pattern
+    v = pack(img)
+
+    # golden 1: group 0 (bank0/band0) B0 slice == B0, LSB at group bit 0
+    g0_b0 = (v >> (0 * 120)) & 0xFFFFFF
+    assert g0_b0 == 0x005432, f"group0 B0 slice {g0_b0:#08x} != 0x005432"
+
+    # golden 2: group 0's B1 slice (sel 1) == the compiled B1 (0xFF6010 -> -40944)
+    g0_b1 = (v >> (1 * 24)) & 0xFFFFFF
+    assert g0_b1 == 0xFF6010, f"group0 B1 slice {g0_b1:#08x} != 0xFF6010"
+
+    # golden 3: group 3 (bank1/band1) A2 slice (sel 4) == 0x400001
+    g3_a2 = (v >> (3 * 120 + 4 * 24)) & 0xFFFFFF
+    assert g3_a2 == 0x400001, f"group3 A2 slice {g3_a2:#08x} != 0x400001"
+
+    # golden 4: the bypass band (bank0/band1) B0 == 1.0 (0x008000)
+    g1_b0 = (v >> (1 * 120)) & 0xFFFFFF
+    assert g1_b0 == 0x008000, f"group1 B0 slice {g1_b0:#08x} != 0x008000"
+
+    # golden 5: the chunk stream round-trips through the RTL shift model
+    # (loader: sr <= {sr[N-8:0], wdata[6:0]}, 69 x 7-bit, MSB chunk first)
+    # chunk 0 carries the 3 implicit pad bits in its high bits (69 x 7 = 483
+    # slots for 480 bits); the pad must be at the stream HEAD: a tail pad
+    # shifts the whole image up 3 bits (every coefficient x8 ->
+    # self-oscillation, found on board)
+    chunks = [(v >> (7 * (N_CHUNKS - 1 - k))) & 0x7F for k in range(N_CHUNKS)]
+    sr = 0
+    for c in chunks:
+        sr = ((sr << 7) | c) & ((1 << N_BITS) - 1)
+    assert sr == v, "chunk stream does not rebuild the image"
+
+    # golden 6: hand-derived chunk from the compiled B0 = 0x005432
+    # (group 0 at V[23:0]): B0 bits[13:7] = 0b0101000 -> chunk 67
+    assert chunks[67] == 0x28, f"chunk 67 {chunks[67]:#04x} != 0x28"
+    assert chunks[68] == 0x32, f"chunk 68 {chunks[68]:#04x} != 0x32"
+    print("selfcheck OK: packing, slice layout and chunk framing all match "
+          "the hand-derived goldens")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--selfcheck", action="store_true",
+                    help="run the packing/framing goldens and exit")
     ap.add_argument("--set", action="append", default=[],
                     help="override BANK,BAND,SEL=VALUE (repeatable)")
     ap.add_argument("--clear-state", action="store_true",
                     help="commit with a filter state clear (0x6D instead of 0x6F)")
     args = ap.parse_args()
+    if args.selfcheck:
+        return selfcheck()
 
     img = rtl_image()
     for spec in args.set:
@@ -119,7 +174,6 @@ def main():
     if not ok:
         print("ERROR: ER2 start write failed", file=sys.stderr)
         return 1
-    padded = v << (N_CHUNKS * 7 - N_BITS)          # 3 leading zero bits
     # whole-image retries: a USB hiccup mid-stream loses a chunk silently
     # (verify=False, count framing), and a partial image = garbage
     # coefficients (possibly self-oscillating).  Restarting the framing
@@ -134,7 +188,11 @@ def main():
             return 1
         failed = None
         for k in range(N_CHUNKS):
-            chunk = (padded >> (7 * (N_CHUNKS - 1 - k))) & 0x7F
+            # chunk 0 carries the 3 implicit pad bits in its high bits
+            # (69 x 7 = 483 slots for 480 bits); the pad must be at the
+            # stream HEAD: a tail pad would shift the whole image up 3 bits
+            # (every coefficient x8 -> self-oscillation, found on board)
+            chunk = (v >> (7 * (N_CHUNKS - 1 - k))) & 0x7F
             # single-attempt write; the readback (an ER2 read does NOT
             # commit, so it is safe inside load mode) verifies the byte
             ok, e = write_er2(e, chunk, verify=False)

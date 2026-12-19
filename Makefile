@@ -288,6 +288,7 @@ COEF_BIN = tb_peq_coef_load
 
 sim_coef: $(BUILD)/$(COEF_BIN)
 	$(VVP) $(BUILD)/$(COEF_BIN)
+	PYTHONPATH=host python3 host/peq_load.py --selfcheck
 
 $(BUILD)/$(COEF_BIN): $(COEF_TB) rtl/peq_coef_load.v | $(BUILD)
 	$(IVERILOG) -g2012 -o $@ $(COEF_TB) rtl/peq_coef_load.v

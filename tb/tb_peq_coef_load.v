@@ -54,6 +54,32 @@ module tb_peq_coef_load;
         end
     endtask
 
+    // JUPDATE regression: the real JTAGG JUPDATE is a LEVEL and the fast
+    // path can stretch it across 2+ jclk edges.  A loader fed the level
+    // directly shifted every chunk TWICE (zero images survived by luck;
+    // real ones self-oscillated).  Hold er2_commit for `cycles` posedges.
+    task er2_write_level(input [6:0] v, input integer cycles);
+        integer c;
+        begin
+            @(negedge jclk);
+            er2_commit = 1'b1; er2_wdata = v;
+            for (c = 0; c < cycles; c = c + 1) @(posedge jclk);
+            @(negedge jclk);
+            er2_commit = 1'b0;
+        end
+    endtask
+
+    task send_image_level(input [N_BITS-1:0] img, input integer cycles);
+        integer k;
+        reg [482:0] padded;
+        begin
+            er2_write_level(7'h6E, cycles);
+            padded = {3'b000, img};
+            for (k = 0; k < 69; k = k + 1)
+                er2_write_level(padded >> (7*(68-k)), cycles);
+        end
+    endtask
+
     task pop;
         begin
             @(negedge clk);
@@ -168,6 +194,40 @@ module tb_peq_coef_load;
             $display("ERROR clr_sticky not dropped by the pop");
             errors = errors + 1;
         end else $display("ok    commit-with-clear: clr_sticky consumed by pop");
+
+        // ---- 6. JUPDATE level-width regression ---------------------------
+        // the same image sent with 2- and 3-cycle commit levels must land
+        // EXACTLY once per chunk (a level-fed loader double-shifts)
+        begin
+            reg [N_BITS-1:0] img3;
+            img3 = {N_BITS{1'b0}};
+            for (w = 0; w < 20; w = w + 1)
+                img3[w*24 +: 24] = 24'h400000 + w;
+            send_image_level(img3, 2);
+            er2_write_level(7'h6D, 2);           // commit + clear
+            repeat (10) @(posedge clk);
+            #1;
+            for (w = 0; w < 20; w = w + 1) begin
+                if (active[w*24 +: 24] !== 24'h400000 + w) begin
+                    $display("ERROR level-2 commit word %0d: %h expected %h",
+                             w, active[w*24 +: 24], 24'h400000 + w);
+                    errors = errors + 1;
+                end
+            end
+            send_image_level(img3, 3);
+            er2_write_level(7'h6D, 3);
+            repeat (10) @(posedge clk);
+            #1;
+            for (w = 0; w < 20; w = w + 1) begin
+                if (active[w*24 +: 24] !== 24'h400000 + w) begin
+                    $display("ERROR level-3 commit word %0d: %h expected %h",
+                             w, active[w*24 +: 24], 24'h400000 + w);
+                    errors = errors + 1;
+                end
+            end
+            if (errors == 0)
+                $display("ok    JUPDATE level widths 2/3 shift exactly once");
+        end
 
         if (errors == 0)
             $display("RESULT: PASS peq_coef_load");
