@@ -109,19 +109,34 @@ module ecp5_jtagg_ila #(
     always @(posedge clk) ctl_arm_sync <= {ctl_arm_sync[1:0], ctl_arm_toggle};
     wire ctl_arm_pulse = ctl_arm_sync[2] ^ ctl_arm_sync[1];
 
+    // Auto re-arm: when a burst readout completes, toggle across to the
+    // sample clock domain and pulse the ILA arm, so the next trigger is
+    // captured without a host command or reset. (arm input also works.)
+    /* verilator lint_off PROCASSINIT */
+    reg        rearm_toggle = 1'b0;
+    reg [2:0]  rearm_sync   = 3'd0;
+    /* verilator lint_on PROCASSINIT */
+    always @(posedge clk) rearm_sync <= {rearm_sync[1:0], rearm_toggle};
+    wire arm_pulse = rearm_sync[2] ^ rearm_sync[1];
+
     // Source 3 "full": count samples since arm; fires when the pre-trigger
     // region is saturated (pre_cap = DEPTH - POST_LEN), so the frozen
-    // window is the whole BRAM (capture_len = DEPTH).
+    // window is the whole BRAM (capture_len = DEPTH).  Must reset on the
+    // SAME arm sources as u_ila (including the post-burst auto re-arm),
+    // otherwise a saturated pre_fill fires the next capture at PRE_MIN
+    // (256 window instead of DEPTH).
     localparam integer PRE_FILL_T = DEPTH - POST_LEN;
+    wire ila_arm = arm | arm_pulse | ctl_arm_pulse;
     /* verilator lint_off PROCASSINIT */
     reg [11:0] pre_fill = 12'd0;
     /* verilator lint_on PROCASSINIT */
     always @(posedge clk) begin
-        if (!reset_n || arm || ctl_arm_pulse)
+        if (!reset_n || ila_arm)
             pre_fill <= 12'd0;
         else if (sample_valid && capture_en && (pre_fill < PRE_FILL_T[11:0]))
             pre_fill <= pre_fill + 12'd1;
     end
+
 
     reg trig_sel_r;
     always @(posedge clk) begin
@@ -167,15 +182,6 @@ module ecp5_jtagg_ila #(
     //  - data capture: advance (prefetch window[1] into rd_data)
     //  - bit 29 of each word: advance again so rd_data holds the word
     //    after next in time to latch it at bit 2 of the following word
-    // Auto re-arm: when a burst readout completes, toggle across to the
-    // sample clock domain and pulse the ILA arm, so the next trigger is
-    // captured without a host command or reset. (arm input also works.)
-    /* verilator lint_off PROCASSINIT */
-    reg        rearm_toggle = 1'b0;
-    reg [2:0]  rearm_sync   = 3'd0;
-    /* verilator lint_on PROCASSINIT */
-    always @(posedge clk) rearm_sync <= {rearm_sync[1:0], rearm_toggle};
-    wire arm_pulse = rearm_sync[2] ^ rearm_sync[1];
 
     wire ila_rewind  = status_capture;
     wire ila_advance = data_capture ||
