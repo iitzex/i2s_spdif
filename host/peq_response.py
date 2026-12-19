@@ -175,6 +175,17 @@ def selfcheck():
     return 0
 
 
+def delta_table(bank, peaks, coeffs, lut):
+    """Per-frequency (f_Hz, meas_dB, design_dB, delta) for one sweep set."""
+    rows = []
+    for i in range(64):
+        in_pk = dds_in_peak(i, bank, lut)
+        meas = 20 * math.log10(peaks[i] / in_pk) if peaks[i] else -999.0
+        des = design_db(i, bank, coeffs)
+        rows.append((FREQS[i], meas, des, meas - des))
+    return rows
+
+
 def collect_peaks(e, bank, sweeps):
     """Poll ch13 until all 64 (freq_idx, peak24) pairs have been seen.
 
@@ -229,15 +240,11 @@ def main():
               file=sys.stderr)
         return 1
 
+    rows = delta_table(bank, peaks, coeffs, lut)
     print(f"\n{'f_Hz':>8} {'meas_dB':>8} {'design_dB':>9} {'delta':>7}")
-    worst = 0.0
-    for i in range(64):
-        in_pk = dds_in_peak(i, bank, lut)
-        meas = 20 * math.log10(peaks[i] / in_pk) if peaks[i] else -999
-        des = design_db(i, bank, coeffs)
-        delta = meas - des
-        worst = max(worst, abs(delta))
-        print(f"{FREQS[i]:8.1f} {meas:8.2f} {des:9.2f} {delta:7.2f}")
+    for f, meas, des, delta in rows:
+        print(f"{f:8.1f} {meas:8.2f} {des:9.2f} {delta:7.2f}")
+    worst = max(abs(delta) for *_, delta in rows)
     print(f"\nmax |delta| = {worst:.2f} dB over 64 points")
     return 0
 

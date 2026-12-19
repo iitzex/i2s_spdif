@@ -14,15 +14,13 @@ and restores the normal MEASURE=0 audio build.
 Exit status is 0 only if every preset's max |delta| stays within --max-delta.
 """
 import argparse
-import math
 import subprocess
 import sys
 from pathlib import Path
 
 from jtag_common import open_jtag, read32
 from jtag_channels import decode
-from peq_response import (collect_peaks, dds_in_peak, dds_lut, design_db,
-                          load_coeffs, FREQS)
+from peq_response import collect_peaks, delta_table, dds_lut, load_coeffs
 
 HOST = Path(__file__).resolve().parent
 DEFAULT_PRESETS = (
@@ -33,57 +31,38 @@ DEFAULT_PRESETS = (
 )
 
 
-def load_preset(path):
-    """Commit a preset over JTAG via the tested peq_load.py path."""
-    cmd = [sys.executable, str(HOST / "peq_load.py"),
-           "--load", str(path), "--clear-state"]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+def peq_load(*args):
+    """Run host/peq_load.py; raises on failure."""
+    r = subprocess.run([sys.executable, str(HOST / "peq_load.py"), *args],
+                       capture_output=True, text=True)
     if r.returncode != 0:
         sys.stderr.write(r.stdout + r.stderr)
-        raise RuntimeError("peq_load failed for %s" % path)
-
-
-def restore_defaults():
-    """Reload the compiled RTL coefficients (clears runtime state)."""
-    cmd = [sys.executable, str(HOST / "peq_load.py"), "--clear-state"]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.stderr.write(r.stdout + r.stderr)
-        raise RuntimeError("restore (clear-state) failed")
+        raise RuntimeError("peq_load %s failed" % " ".join(map(str, args)))
 
 
 def verify_preset(path, sweeps, max_delta, verbose):
-    """Load -> sweep -> compare against the cascade model. Returns max|delta|."""
-    load_preset(path)
+    """Load -> sweep -> compare against the cascade model.
+
+    Returns (max |delta| dB, ok)."""
+    peq_load("--load", str(path), "--clear-state")
     e = open_jtag()
     try:
-        fs = decode(12, read32(e, 12)[0])
-        bank = fs["bank"]
+        bank = decode(12, read32(e, 12)[0])["bank"]
         peaks = collect_peaks(e, bank, sweeps)
     finally:
         e.close()
 
-    coeffs, _src = load_coeffs(str(path))
-    lut = dds_lut()
-    worst_i, worst_d = 0, 0.0
-    rows = []
-    for i in range(64):
-        in_pk = dds_in_peak(i, bank, lut)
-        meas = 20 * math.log10(peaks[i] / in_pk) if peaks[i] else -999.0
-        des = design_db(i, bank, coeffs)
-        d = meas - des
-        rows.append((FREQS[i], meas, des, d))
-        if abs(d) > abs(worst_d):
-            worst_i, worst_d = i, d
-    ok = abs(worst_d) <= max_delta
-    print("%-28s bank=%d  max|delta|=%5.2f dB @ %7.1f Hz  %s"
-          % (Path(path).name, bank, abs(worst_d), FREQS[worst_i],
-             "PASS" if ok else "FAIL"))
+    coeffs, _ = load_coeffs(str(path))
+    rows = delta_table(bank, peaks, coeffs, dds_lut())
+    f_w, _, _, d_w = max(rows, key=lambda r: abs(r[3]))
+    ok = abs(d_w) <= max_delta
+    print("%-24s bank=%d  max|delta|=%5.2f dB @ %7.1f Hz  %s"
+          % (Path(path).name, bank, abs(d_w), f_w, "PASS" if ok else "FAIL"))
     if verbose:
         print(f"{'f_Hz':>8} {'meas_dB':>8} {'design_dB':>9} {'delta':>7}")
-        for f, meas, des, d in rows:
-            print(f"{f:8.1f} {meas:8.2f} {des:9.2f} {d:7.2f}")
-    return abs(worst_d), ok
+        for f, meas, des, delta in rows:
+            print(f"{f:8.1f} {meas:8.2f} {des:9.2f} {delta:7.2f}")
+    return abs(d_w), ok
 
 
 def main():
@@ -103,39 +82,34 @@ def main():
     args = ap.parse_args()
 
     # preset paths are HOST-relative by default; also accept cwd-relative ones
-    presets = []
-    for p in args.presets:
-        pp = Path(p)
-        if not pp.is_absolute() and not pp.exists():
-            pp = HOST / p
-        presets.append(str(pp))
+    presets = [str(Path(p) if Path(p).is_absolute() or Path(p).exists()
+                   else HOST / p)
+               for p in args.presets]
 
-    results = []
-    failed = False
+    npass = failed = 0
     for p in presets:
         try:
-            worst, ok = verify_preset(p, args.sweeps, args.max_delta,
-                                      args.verbose)
+            _, ok = verify_preset(p, args.sweeps, args.max_delta, args.verbose)
         except Exception as exc:
-            print("%-28s ERROR: %s" % (Path(p).name, exc))
-            failed = True
+            print("%-24s ERROR: %s" % (Path(p).name, exc))
+            failed = 1
             break                       # board state unknown: stop, then restore
-        results.append((p, worst, ok))
+        npass += ok
         failed |= not ok
 
     if not args.keep:
         try:
-            restore_defaults()
+            peq_load("--clear-state")
             print("restored compiled defaults (clear-state)")
         except Exception as exc:
             print("WARNING: restore failed: %s" % exc, file=sys.stderr)
-            failed = True
+            failed = 1
 
     if failed:
         print("VERIFY: FAIL")
         return 1
-    print("VERIFY: PASS (%d presets, max|delta| <= %.2f dB)"
-          % (len(results), args.max_delta))
+    print("VERIFY: PASS (%d/%d presets, max|delta| <= %.2f dB)"
+          % (npass, len(presets), args.max_delta))
     return 0
 
 
