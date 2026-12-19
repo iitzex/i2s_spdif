@@ -22,6 +22,7 @@ self-checking testbench、verilator lint，以及 Colorlight i5
 - [建置與燒錄](#建置與燒錄)
 - [JTAG debug](#jtag-debug)
 - [Replay TB + VCD](#replay-tb--vcdi2s-debug-建議入口)
+- [Runtime EQ 調校](#runtime-eq-調校)
 - [驗證紀錄](#驗證紀錄2026-12-07)
 - [已知限制](#已知限制)
 - [附註](#附註)
@@ -38,14 +39,19 @@ self-checking testbench、verilator lint，以及 Colorlight i5
        ▼
 i2s_rx（bclk 域，輸出 {wr_channel, sample}）
   └→ i2s_activity_led（樣本振幅 → core_clk PWM → U16）
-  → fifo_async（BRAM 2048×17 = 16-bit sample + 1-bit channel，bclk → core_clk；
+  → fifo_async（BRAM 2048×25 = 24-bit sample + 1-bit channel，bclk → core_clk；
     讀端輸出 rd_level 佔用量）
   → fifo_read_ctrl（core_clk 域：level-based prefill gate + underrun 計數
     + level min/max telemetry）
-  → peq_stereo（core_clk 域：以真實 channel bit 選 L/R 各一組 Q8.15 TDF2
-    biquad，各以 44.1 kHz 更新；sample_pop 是 88.2 kHz 的交錯 strobe）
+  → peq_stereo（core_clk 域：以真實 channel bit 選 L/R 獨立狀態；每聲道
+    N_BANDS=2 級聯 TDF2 biquad（Q8.15），由 peq_engine 以**單一共用 24×24
+    乘法器分時復用**（每 band 7 cycles）；係數可由 JTAG runtime 載入
+    （peq_coef_load，POR = 編譯常數）；sample_pop 是 88.2 kHz 的交錯 strobe）
   → spdif_tx（core_clk 域：BMC 編碼 + 音量；preamble/C-bit 跟隨樣本自己的
-    channel bit，CHANNEL_FROM_SAMPLE=1）→ spdif_out_ioff（IOLOGIC）→ SPDIF_OUT
+    channel bit，CHANNEL_FROM_SAMPLE=1）
+  → 24→16 bit 截斷：round-to-nearest + 飽和 + **TPDF dither**（±1 LSB16，
+    兩顆 LFSR；TPDF_DITHER 參數預設開）
+  → spdif_out_ioff（IOLOGIC）→ SPDIF_OUT
 
 觀測（與音訊路徑隔離）：
 spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
@@ -77,9 +83,16 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
   計數進 `rd_und`（JTAG ch1）；`rd_und` 現在是真 underrun 計數
   （舊的 `sample_pop && empty` 條件在數學上不可能成立，已隨 dead-port
   移除）。
-- **PEQ 量化**：Q15 TDF2、truncation。round-to-nearest 曾實作並回退：
-  本組係數下它讓零輸入 limit cycle 停在 -23 LSB（-63 dBFS），
-  truncation 是 -2 LSB（-84 dBFS）；`tb_peq_biquad` 量測並鎖住此行為。
+- **PEQ 量化**：Q8.15 TDF2、48-bit accumulator、**1st-order error
+  feedback**（truncation 曾讓零輸入停在 -2 LSB、round-to-nearest 在
+  -23 LSB，EF 停在 0 且 DC mean 精確；TB 量測並鎖住）。內部全程 24-bit；
+  最終 24→16 截斷點加 TPDF dither（`TPDF_DITHER` 預設開）。
+- **PEQ 多頻段 + runtime 係數**：`peq_engine` 每聲道 N_BANDS 級聯，共用一顆
+  24×24 乘法器分時復用（DSP 18→12）；係數經 ER2 reserved indices
+  （0x6C–0x6F）由 `host/peq_load.py` runtime 載入，POR = 編譯常數，
+  詳見 [Runtime EQ 調校](#runtime-eq-調校)。JTAGG 的 JUPDATE 是 LEVEL
+  （fast path 可跨兩個 jtck edge），loader 內已 edge-detect——直餵 level
+  會每寫入位移兩次（zero 影像碰巧活、真係數 self-oscillate，2026-12-19）。
 - **Observation 跨域用 `cdc_snapshot`**（source 端 snapshot + toggle
   handshake），不是逐 bit 2FF：多 bit 匯流排不會撕裂。monotonic 計數器
   仍建議 JTAG 讀兩次比對。
@@ -117,8 +130,10 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `i2s_spdif_fifo.v` | 板級音訊路徑接線：`i2s_rx` → `fifo_async` → `peq_stereo` → `spdif_tx`，加上跨域統計、prefill、telemetry；不含演算法 |
 | `i2s_input_mon.v` | BCLK 域輸入統計（peak / clip / drop / jump），飽和計數，只給 JTAG；取樣自進 FIFO 的 top-16（`fifo_wr16`） |
 | `fifo_read_ctrl.v` | core 域 **level-based prefill gate**（`PREFILL_WORDS`/`UNDERFILL_WORDS`）+ 真 underrun 計數（`tx_underrun`）+ `level_min/level_max` telemetry |
-| `peq_biquad.v` | 單聲道 biquad：TDF2、Q8.15 係數、truncation、飽和；輸出 `clip_sat`（飽和事件計數）。預設 +3 dB @ 1 kHz / Q=2 / Fs≈44.1 kHz |
-| `peq_stereo.v` | 板級 PEQ 外殼：以**真實 channel bit** 選 L/R 各一組獨立 `peq_biquad` 狀態；輸出 `sample_ch_out`（跟樣本同 pipeline）與 `dbg_peq_clip`（左右飽和取 max）。共用一組狀態會讓實際 Fs 變 88.2 kHz（+3 dB 跑到 2 kHz）並造成左右串音 |
+| `peq_engine.v` | 多頻段 PEQ 核心：每聲道 N_BANDS 級聯 TDF2 biquad（Q8.15、48-bit accumulator、1st-order EF），**單一共用 24×24 乘法器分時復用**（每 band 7 cycles）；輸出 `busy` 與 TEMP `dbg`（FSM state） |
+| `peq_coef_load.v` | runtime 係數載入：ER2 0x6C–0x6F 協定（count-based framing）、JTCK→core CDC（busy-gated atomic copy）、POR = 編譯常數、commit 可附 state clear |
+| `peq_stereo.v` | 板級 PEQ 外殼：以**真實 channel bit** 選 L/R 獨立狀態；串接 `peq_coef_load`（runtime 係數）與 `peq_engine`（級聯濾波）；輸出 `sample_ch_out`（跟樣本同 pipeline）與 `dbg_peq_clip`（左右飽和取 max）。共用一組狀態會讓實際 Fs 變 88.2 kHz（+3 dB 跑到 2 kHz）並造成左右串音 |
+| `fs_detect.v` | 以 CLK25 量 LRCK 週期分類 44.1/48 kHz，PEQ 係數 bank 選擇（偵測消失時保留 last bank） |
 | `i2s_activity_led.v` | I2S 樣本振幅轉為 U16 active-low PWM 音量燈；無新樣本時平滑衰減 |
 | `top_i2s_spdif.v` | 板級頂層：pass-through、clock、audio path、U16 音量燈、debug/JTAG 接線。**無外部 reset pin**（各域 POR 自動放行） |
 
@@ -150,7 +165,8 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `replay_tb.v` | 文字檔回放至板級音訊路徑並輸出 VCD，見 [Replay TB](#replay-tb--vcdi2s-debug-建議入口) |
 | `tb_i2s_rx.v` | I2S 接收器已知樣本測試（`make sim_i2s_rx`） |
 | `tb_spdif_tx.v` / `tb_fifo_async.v` | 單元 testbench（手動 iverilog 編譯，Makefile 未整合） |
-| `tb_peq_biquad.v` | `peq_biquad` 單元自我檢查：impulse response（bit-exact，含量化 tail 契約）、穩定性、飽和；`make sim_peq` |
+| `tb_peq_engine.v` | `peq_engine` 單元自我檢查：impulse response（bit-exact vs Python 參考，級聯 == 舊單 biquad）、EF tail、DC mean、飽和、bank 切換；`make sim_peq` |
+| `tb_peq_coef_load.v` | `peq_coef_load` 自我檢查：framing、commit/keep/clear、busy retry、**JUPDATE level-width**（2/3 cycles 各 shift 一次）；`make sim_coef` |
 | `tb_peq_stereo.v` | `peq_stereo` 自我檢查：交錯 L/R 下 1 kHz +3 dB、2 kHz 近平坦、靜音聲道無串音；`make sim_peq` |
 | `tb_i2s_input_mon.v` | `i2s_input_mon` 自我檢查：peak 只追正值、clip/jump 計數、drop 飽和；`make sim_path` |
 | `tb_i2s_activity_led.v` | `i2s_activity_led` 自我檢查：正負振幅、靜音亮度底限、PWM 極性及無樣本衰減；`make sim_activity` |
@@ -161,7 +177,11 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | 檔案 | 用途 |
 | --- | --- |
 | `host/jtag_watch.py` | JTAGG 長時監控：`--mode payload / anomaly / interval` |
-| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read 與 auto-rotate burst） |
+| `host/jtag_common.py` | ER1/ER2 讀取共用邏輯（legacy select+read 與 auto-rotate burst）、`write_er2`（reserved-index 控制寫入，含 verify=False 模式） |
+| `host/peq_load.py` | **runtime EQ 調校**：`--set`/`--show`/`--save`/`--load`（JSON preset）/`--clear-state`/`--selfcheck`（打包黃金檢查） |
+| `host/peq_response.py` | MEASURE build 掃頻量測：實測 PEQ 響應 vs 量化係數的解析 model（max delta 報表） |
+| `host/ila_read.py` | BRAM ILA capture 讀出（fast 長 scan 與 `--slow` 逐字模式） |
+| `host/ila_ctl.py` | ILA 觸發源選擇 / arm / 狀態（ER2 0x70–0x77 控制通道） |
 | `Makefile` | `make lint`、仿真、板級 synth / build / flash / sram |
 | `pins_i5.lpf` | i5 腳位約束（見下） |
 
@@ -328,11 +348,23 @@ CI（`.github/workflows/ci.yml`）：裝 iverilog + verilator，
 ## JTAG debug
 
 `rtl/ecp5_jtagg_ila.v`（ecp5-JTAGG）使用 ECP5 硬體 JTAGG（ER1 / ER2），不需佔用一般 IO，
-probe `CHANNELS=12` + ILA 三個 channel（ER2 帶 7-bit index，硬體上限 128 ch）。所有 observation 集中在 `rtl/spdif_debug.v`；跨域欄位先經
+probe `CHANNELS=14` + ILA 三個 channel（ER2 帶 7-bit index，硬體上限 128 ch）。所有 observation 集中在 `rtl/spdif_debug.v`；跨域欄位先經
 `cdc_snapshot`（source 端 snapshot + toggle handshake）同步到 `mclk` 才打包，
 多 bit channel 不會撕裂。**monotonic 計數器仍建議讀兩次比對**。
 ER2 的 8-bit bit counter 修正後，`select_channel()` 可穩定選到 ch0–ch9；
 ch0 仍是 TAP reset 後的 ER1 預設頻道。
+
+**ER2 reserved indices**（寫入 7-bit payload 的特別語意，其餘 0x00–0x10 為
+channel select）：
+
+| index | 語意 |
+| --- | --- |
+| `0x6C` | PEQ 係數載入：abort 部分載入 |
+| `0x6D` | PEQ 係數載入：commit（+ filter state clear） |
+| `0x6E` | PEQ 係數載入：start；後續 69 個 ER2 寫入 = 7-bit 資料 chunk（count-based framing） |
+| `0x6F` | PEQ 係數載入：commit（filter state 保留） |
+| `0x70`–`0x77` | ILA 控制：觸發源選擇 / arm（見 `host/ila_ctl.py`） |
+| `0x7F` | auto-rotate 模式（channel 從 0 輪掃） |
 
 | channel | 內容 |
 | --- | --- |
@@ -348,9 +380,11 @@ ch0 仍是 TAP reset 後的 ER1 預設頻道。
 | ch9 | `{F2, 4'h0, fifo_level[11:0], 8'h00}`：目前佔用量 |
 | ch10 | `{F3, wr_gap_sat[7:0], wr_gap_max[15:0]}`：寫端 word gap（音源斷流偵測） |
 | ch11 | `{F4, peq_clip_cnt[23:0]}`：自由跑的 PEQ clip 事件計數（不受 4-bit 飽和限制） |
-| ch12 | ILA_STATUS `{A6, frozen, triggered, 6'd0, capture_len[15:0]}`；讀取的 Capture-DR 邊緣 rewind ILA 讀指標 |
-| ch13 | ILA_DATA：一次 ER1 長 scan 拉 `capture_len*32` bit（每 subframe 一筆 `{flags, sf_data_tx}`，trigger=underrun，pre 384 + post 128）；host 用 `host/ila_read.py` |
-| ch14 | ILA_STATUS2 `{A7, trig_offset[15:0], 8'd0}`：trigger 在視窗中的位置 |
+| ch12 | `{F7, Fs detected, bank, LRCK period[19:0]}`：fs_detect 的取樣率分類（44.1/48 kHz、PEQ bank） |
+| ch13 | normal build：`{F8, loader 狀態}`（runtime 係數載入的 commit 計數 + shift register 窗口）；**MEASURE build**：`{F8, freq_idx, peak[23:8]}` 掃頻峰值（`host/peq_response.py`） |
+| ch14 | ILA_STATUS `{A6, frozen, triggered, 6'd0, capture_len[15:0]}`；讀取的 Capture-DR 邊緣 rewind ILA 讀指標 |
+| ch15 | ILA_DATA：一次 ER1 長 scan 拉 `capture_len*32` bit（每 subframe 一筆 `{flags, sf_data_tx}`，trigger=underrun，pre 384 + post 128）；host 用 `host/ila_read.py`（fast 長 scan 或 `--slow` 逐字） |
+| ch16 | ILA_STATUS2 `{A7, trig_offset[15:0], 8'd0}`：trigger 在視窗中的位置 |
 
 Headroom 三個訊號互補：`in_clip`（ch1，輸入過載）、`peq_clip`（ch5，
 PEQ 內部飽和）、`out_clip`（ch1，gain 後 full-scale；gain<1 時抓不到
@@ -431,6 +465,20 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
 - `out/replay.vcd`：stimulus + 完整 DUT hierarchy，可用 GTKWave 直接看。
 - `replay_trigger.txt`：`trigger=<source> time=<ps> frame=<n>`；`time` 單位是
   1 ps（與 VCD timescale 相同），可直接拿去定位波形。
+
+## 驗證紀錄（2026-12-19）
+
+- **P3-2B 24-bit through-PEQ**：24-bit capture → 24-bit PEQ（EF）→ 24→16
+  截斷 + TPDF dither → 16-bit S/PDIF。TB bit-exact 鎖住。
+- **P5.1 多頻段 PEQ**：`peq_engine` 每聲道 2 級聯 TDF2，單一共用乘法器
+  分時復用（DSP 18→12，core_clk fmax 24→38 MHz）；impulse response 與舊
+  單 biquad bit-exact（bypass band 透明）。
+- **P5.2 runtime 係數載入**：ER2 0x6C–0x6F 協定 + `peq_load.py`。板上除錯
+  發現並修正兩個 bug（JUPDATE level 雙位移、framing pad 錯端），回歸測試
+  鎖住（level-width TB、`--selfcheck` 手工 golden）。板上驗收：zero-B 載入
+  → 輸出 = dither 噪音底（±1 LSB16）、clip 歸零；預設載回 → 音樂恢復。
+- **P1 TPDF dither**：24→16 截斷點 ±1 LSB16 三角分佈；板上 zero-B 載入後
+  ch6 = 0/±1 直接可見。
 
 ## 驗證紀錄（2026-12-07）
 
@@ -513,14 +561,46 @@ PEQ 量化（`tb_peq_biquad` + Python 模型）：truncation 的零輸入 tail �
 以振幅 8192、含 224/256 音量的板級量測與 44.1 kHz 整數模型一致：
 100 Hz 7207、500 Hz 7454、1 kHz 10153、2 kHz 7445、5 kHz 7219。
 
+## Runtime EQ 調校
+
+係數可經 JTAG runtime 載入（`pea_coef_load` + `host/peq_load.py`），不必重
+build。所有指令需 MEASURE 無關、音樂播放中即可：
+
+```sh
+# 查看將 commit 的係數影像
+PYTHONPATH=host python3 host/peq_load.py --show
+# 覆寫單一係數（BANK,BAND,SEL=VALUE）並清濾波器狀態
+PYTHONPATH=host python3 host/peq_load.py --set 0,0,B0=0x008000 --clear-state
+# 存/載 preset（可讀 JSON；partial preset 回落編譯預設）
+PYTHONPATH=host python3 host/peq_load.py --save my-eq.json
+PYTHONPATH=host python3 host/peq_load.py --load my-eq.json --clear-state
+# 回復編譯預設
+PYTHONPATH=host python3 host/peq_load.py --clear-state
+# 自我檢查（打包/框架黃金檢查，非循環）
+PYTHONPATH=host python3 host/peq_load.py --selfcheck
+```
+
+注意事項：
+
+- commit 後 filter state 會清一次（會有一個樣本的靜音 + 濾波器重新收斂
+  暫態）；`0x6F` commit 可保留狀態（微調用），`0x6D` 清狀態（大幅改動用）。
+- 係數斷電即失（POR = 編譯常數）；要保存用 `--save`。
+- `--load`/`--save` 的 JSON 同時是 `peq_response.py --coeffs` 的輸入格式
+  （量測時對照用）。
+- 逐 chunk 寫入不做 readback retry（count-based framing 下 retry 會二次
+  位移）；host 端改為「整串重試 + ER2 readback 逐 byte 驗證」。
+
 ## 已知限制
 
-- PEQ 係數固定在 44.1 kHz 設計點；餵 48 kHz 時中心頻率會變成
-  `1 kHz × 48/44.1 ≈ 1.09 kHz`（P3-1，未做）。要支援其他取樣率需重算
-  係數（可做係數 bank 或 Fs detect）。
-- 24-bit 路徑只有 capture（top-16 進 PEQ，輸出仍 16-bit；P3-2A）；
-  真 24-bit 輸出需加寬 PEQ（P3-2B，未做）。board 維持 `AUDIO_WIDTH=16`，
+- PEQ 支援 44.1/48 kHz 兩組係數 bank（fs_detect 自動選擇，ch12 可觀察；
+  P3-1 已完成）。其他取樣率（88.2/96k）需 clock divider 與新 bank。
+- PEQ 內部全程 24-bit（P3-2B 完成：24-bit capture → 24-bit PEQ → 24→16
+  截斷 + TPDF dither → 16-bit S/PDIF）。board 維持 `AUDIO_WIDTH=16` 輸入，
   24-bit 需真 24-bit 來源。
+- runtime 係數載入的係數斷電即失（POR = 編譯預設）；preset 存/載見
+  [Runtime EQ 調校](#runtime-eq-調校)。
+- PEQ band 2+ 目前為 transparent bypass（b0=1.0）；填入真係數即啟用
+  （runtime 或改 RTL 常數）。
 - `CHANNEL_FROM_SAMPLE=1` 下，`spdif_tx` 的自由 `channel` 計數器只供舊版
   encoder crosscheck 的 `CHANNEL_FROM_SAMPLE=0` 參考模式使用。
 - 新 pinmap（K18/T18/R17/M17）已完成 FPGA 建置、SRAM/flash 載入及 JTAG
