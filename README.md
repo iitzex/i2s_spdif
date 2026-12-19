@@ -184,6 +184,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `host/peq_verify.py` + `host/presets/` | PEQ cascade 板測驗收：依序載入 repo preset、掃頻、與 cascade model 比對，最後 clear-state 還原；`make verify-peq` 一條指令含兩次 flash |
 | `host/ila_read.py` | BRAM ILA capture 讀出（fast 長 scan 與 `--slow` 逐字模式） |
 | `host/ila_ctl.py` | ILA 觸發源選擇 / arm / 狀態（ER2 0x70–0x77 控制通道） |
+| `host/jtag_er2_check.py` | ER2 板級自檢：全通道 select+readback 掃描（含 magic）、out-of-range clamp、N 筆 verified 寫入 stress、`--loader` 走一趟 defaults image commit（NORMAL build）；flash 後一條指令 |
 | `Makefile` | `make lint`、仿真、板級 synth / build / flash / sram |
 | `pins_i5.lpf` | i5 腳位約束（見下） |
 
@@ -520,6 +521,19 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
   commit/commit+clear 分支合併；`i2s_spdif_fifo` port 宣告格式修正。
   `make -B test`/`build` 全綠，板上 jpop + bare `--clear-state` 序列通過。
 
+## 驗證紀錄（2026-12-20）
+
+- **ER2 板級自檢收斂成 `host/jtag_er2_check.py`**：全 15 通道 select+readback
+  掃描（magic：ch0=0xA5、ch13=0xF8、ch14=0xA6）、out-of-range select
+  （readback 回值、ER1 clamp 到 ch0）、N 筆 verified 寫入 stress、
+  `--loader` 走一趟 defaults image commit（含 0x6C chunk，同時回歸
+  count-framing 修正）。`make verify-peq` 尾端自動跑。
+- **TCK rate 實驗**（`DIRTYJTAG_KHZ`）：6 / 24 / 48 MHz（8×）下各 100 筆
+  verified 寫入 + loader round-trip 全數 PASS——`er2_wdata` latch 達成
+  rate-independence 的目的實測確認。
+- **ILA trigger source 板級驗證**：`ila_ctl.py` 選 full/peq/underrun，
+  STATUS2 `ctl_src` 回讀 3/1/0 全對（0x70–0x77 decode 板上確認）。
+
 ## 驗證紀錄（2026-12-07）
 
 本輪在板上抓到兩個让 S/PDIF 输出「合法但静音」的 RTL bug，均已修复并回归：
@@ -642,7 +656,8 @@ PYTHONPATH=host python3 host/peq_response.py --selfcheck
 通過條件：每個 preset 的 `max |delta| <= 0.10 dB`（`--max-delta` 可調）。
 
 ```sh
-make verify-peq                    # 全套（含 MEASURE=1 → MEASURE=0 兩次 flash）
+make verify-peq                    # 全套（含 MEASURE=1 → MEASURE=0 兩次 flash
+                                   #   + 尾端 ER2 板級自檢 jtag_er2_check.py --loader）
 # 只跑量測（板子已在 MEASURE=1 build 時）：
 PYTHONPATH=host python3 host/peq_verify.py
 PYTHONPATH=host python3 host/peq_verify.py --verbose   # 顯示 64 點明細
@@ -654,6 +669,11 @@ bypass `0.00`、jpop `0.01`、stage2 `0.02`、stage3 `0.03` dB，全部 PASS。
 
 ## 已知限制
 
+- **ER2 寫入與 ER1 burst 並行未驗證**：讀 ILA window（長 ER1 scan）期間
+  不應寫 ER2（host 讀取流程本來就不會）；屬 host 紀律設限，非已驗證行為。
+- **ER2 錯誤注入路徑只有被動經歷**：`write_er2` 重試與 `peq_load` 整串
+  重試在板上曾被歷史 USB hiccup 觸發過，但沒有可重現的注入測試
+  （需要 probe 韌體配合）。
 - PEQ 支援 44.1/48 kHz 兩組係數 bank（fs_detect 自動選擇，ch12 可觀察；
   P3-1 已完成）。其他取樣率（88.2/96k）需 clock divider 與新 bank。
 - PEQ 內部全程 24-bit（P3-2B 完成：24-bit capture → 24-bit PEQ → 24→16

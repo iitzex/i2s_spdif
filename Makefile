@@ -266,6 +266,7 @@ verify-peq:
 	PYTHONPATH=host python3 host/peq_verify.py
 	$(MAKE) -B flash MEASURE=0
 	PYTHONPATH=host python3 host/peq_load.py --clear-state
+	PYTHONPATH=host python3 host/jtag_er2_check.py --loader
 
 # ---- P3-2 (A) 24-bit capture -> top16 + PEQ + out16 + gain224 --------------
 P32_TB  = tb/tb_p3_24bit_capture.v
