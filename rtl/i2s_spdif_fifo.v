@@ -67,6 +67,7 @@ module i2s_spdif_fifo #(
     output wire ila_trigger,
     // one-cycle pulse per PEQ saturation event (ILA alt trigger source)
     output wire peq_clip_ev,
+    output wire [31:0] dbg_coef,
     output wire led_n
 );
 
@@ -302,6 +303,7 @@ module i2s_spdif_fifo #(
         .jclk(jclk),
         .er2_commit(er2_commit),
         .er2_wdata(er2_wdata),
+        .dbg_coef(dbg_coef),
         .sample_in(peq_sample_in),
         .sample_out(sample_peq_out),
         .sample_ch_out(sample_peq_ch),

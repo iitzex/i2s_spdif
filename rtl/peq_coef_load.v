@@ -44,7 +44,8 @@ module peq_coef_load #(
     input  wire                 sample_valid,   // pop pulse (drops clr_sticky)
     input  wire [N_BITS-1:0]    defaults,       // compiled-in coefficients
     output reg  [N_BITS-1:0]    active,         // coefficients the engine reads
-    output reg                  clr_sticky      // level: clear engine state at next pop
+    output reg                  clr_sticky,     // level: clear engine state at next pop
+    output wire [31:0]          dbg             // TEMP debug: loader state
 );
 
     localparam [6:0] IDX_START      = 7'h6E;
@@ -63,8 +64,29 @@ module peq_coef_load #(
     reg              req_clr    = 1'b0;   // commit flavor: clear state
     /* verilator lint_on PROCASSINIT */
 
+    /* verilator lint_off PROCASSINIT */
+    reg [7:0] commit_cnt = 8'd0;   // TEMP debug: ER2 commits seen
+    reg       commit_d  = 1'b0;    // for edge detection: JUPDATE is a LEVEL
+
+    // JUPDATE is a LEVEL (high for the whole Update-DR state, which the fast
+    // path's packet timing can stretch across two jclk edges) -- edge-detect
+    // it so each ER2 write counts and shifts EXACTLY ONCE regardless of the
+    // pulse width.  With the level fed straight in, every write shifted the
+    // chunk TWICE: a zero-filled image survived by luck while real
+    // coefficient images arrived bit-shifted into self-oscillation.
+    wire commit_edge = er2_commit & ~commit_d;
     always @(posedge jclk) begin
-        if (er2_commit) begin
+        commit_d  <= er2_commit;
+    end
+
+    always @(posedge jclk) begin
+        if (commit_edge) begin
+            commit_cnt <= commit_cnt + 8'd1;
+        end
+    end
+
+    always @(posedge jclk) begin
+        if (commit_edge) begin
             if (er2_wdata == IDX_START) begin
                 in_load <= 1'b1;
                 armed   <= 1'b0;
@@ -125,5 +147,12 @@ module peq_coef_load #(
 
     // TEMP debug: {in_load, armed, clr_sticky, req_toggle, req_sync,
     //               req_meta, req_handled, req_clr, cnt[6:0], 8'h5A}
+
+    // TEMP debug: {in_load, armed, clr_sticky, req_toggle, req_sync,
+    //               req_meta, req_handled, req_clr, cnt[6:0], 8'h5A}
+    // TEMP debug: ch13 captures dbg[29:24] + dbg[23:8]
+    //   [29:24] = {armed, in_load, clr_sticky, commit_cnt[7:5]}
+    //   [23:8]  = {commit_cnt[4:0], sr[479:464]}
+    assign dbg = {5'b00000, armed, in_load, clr_sticky, commit_cnt, sr[479:464]};
 
 endmodule

@@ -322,12 +322,17 @@ def write_er2(e, value, verify=True):
         try:
             rb = _pkt_select_verify(e.jtag, value)
             e._fast_sel = value
+            # stash the post-write readback: with verify=False the caller
+            # (count-framed streams) checks it itself and restarts the whole
+            # stream on mismatch -- a retry here would shift the chunk twice
+            e._last_er2_rb = rb & 0x7F
             if verify and (rb & 0x7F) != value:
                 raise RuntimeError("ER2 write verify: got %02X" % (rb & 0x7F,))
             return True, e
         except Exception:
             if not verify:
-                return True, e          # sent; readback may be meaningless
+                e = recover(e)
+                return False, e         # transport error: caller restarts
             pass
         e = recover(e)
     return False, e

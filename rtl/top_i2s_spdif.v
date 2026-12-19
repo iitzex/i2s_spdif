@@ -148,6 +148,7 @@ module top_i2s_spdif #(
         .jclk(jtck_dbg),
         .er2_commit(er2_commit_dbg),
         .er2_wdata(er2_wdata_dbg),
+        .dbg_coef(dbg_coef),
         .led_n(led_n)
     );
 
@@ -179,6 +180,7 @@ module top_i2s_spdif #(
     wire        jtck_dbg;
     wire        er2_commit_dbg;
     wire [6:0]  er2_wdata_dbg;
+    wire [31:0] dbg_coef;
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
@@ -197,7 +199,7 @@ module top_i2s_spdif #(
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
         .dbg_fs(dbg_fs),
-        .dbg_tone(dbg_tone),
+        .dbg_tone(TEST_TONE ? dbg_tone : dbg_coef),  // TEMP: ch13 = sweep (MEASURE) or loader dbg
         .probes(dbg_probes)
     );
 

@@ -67,7 +67,8 @@ module peq_stereo #(
     output wire signed [23:0] sample_out,
     output wire               sample_ch_out, // channel of the word on sample_out
     output wire [3:0]         dbg_peq_clip,  // max saturation count across channels
-    output wire               clip_ev        // one-cycle pulse: either channel clipped
+    output wire               clip_ev,       // one-cycle pulse: either channel clipped
+    output wire [31:0]        dbg_coef       // TEMP debug: loader state
 );
 
     // 48 kHz bank: same RBJ recipe at Fs=48000, same k=0.65 scaling.
@@ -104,6 +105,9 @@ module peq_stereo #(
     wire [479:0] coeffs;
     wire         coef_clr;
     wire         engine_busy;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [7:0]   engine_dbg;   // peq_engine TEMP debug (unused here)
+    /* verilator lint_on UNUSEDSIGNAL */
     peq_coef_load #(
         .N_BITS(480)
     ) u_coef_load (
@@ -116,7 +120,8 @@ module peq_stereo #(
         .sample_valid(sample_valid),
         .defaults(coef_defaults),
         .active(coeffs),
-        .clr_sticky(coef_clr)
+        .clr_sticky(coef_clr),
+        .dbg(dbg_coef)
     );
 
     peq_engine #(
@@ -129,6 +134,7 @@ module peq_stereo #(
         .sample_ch(sample_ch),
         .state_clr(bank_chg | coef_clr),
         .busy(engine_busy),
+        .dbg(engine_dbg),
         .peq_bypass(peq_bypass),
         .bank(bank),
         .coeffs(coeffs),

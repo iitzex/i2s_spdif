@@ -91,8 +91,9 @@ def pack(img):
     for (bank, band, name), val in img.items():
         g = bank * N_BANDS + band
         sel = SEL_NAMES.index(name)
+        # RTL slice [sel*24 +: 24] as a signed value: bit (base+k) = coeff bit k
         for b in range(24):
-            if (val >> (23 - b)) & 1:
+            if (val >> b) & 1:
                 v |= 1 << (g * 120 + sel * 24 + b)
     return v
 
@@ -119,15 +120,40 @@ def main():
         print("ERROR: ER2 start write failed", file=sys.stderr)
         return 1
     padded = v << (N_CHUNKS * 7 - N_BITS)          # 3 leading zero bits
-    for k in range(N_CHUNKS):
-        chunk = (padded >> (7 * (N_CHUNKS - 1 - k))) & 0x7F
-        # verify=False: a data chunk may equal a command code (0x7F ...),
-        # whose readback differs by design -- and a retry would shift the
-        # chunk twice (count-based framing makes every commit a data write)
-        ok, e = write_er2(e, chunk, verify=False)
+    # whole-image retries: a USB hiccup mid-stream loses a chunk silently
+    # (verify=False, count framing), and a partial image = garbage
+    # coefficients (possibly self-oscillating).  Restarting the framing
+    # with 0x6E is idempotent, so just redo the whole image.
+    # chunks whose value is a command code: their readback differs by
+    # design (0x7F enables auto-rotate => channel reads 0), skip checking
+    COMMAND_CODES = {IDX_START, IDX_ABORT, IDX_COMMIT, IDX_COMMIT_CLR, 0x7F}
+    for attempt in range(3):
+        ok, e = write_er2(e, IDX_START)
         if not ok:
-            print("ERROR: data chunk %d failed" % k, file=sys.stderr)
+            print("ERROR: start write failed", file=sys.stderr)
             return 1
+        failed = None
+        for k in range(N_CHUNKS):
+            chunk = (padded >> (7 * (N_CHUNKS - 1 - k))) & 0x7F
+            # single-attempt write; the readback (an ER2 read does NOT
+            # commit, so it is safe inside load mode) verifies the byte
+            ok, e = write_er2(e, chunk, verify=False)
+            if not ok:
+                failed = k
+                break
+            if chunk not in COMMAND_CODES and e._last_er2_rb != chunk:
+                print("note: chunk %d readback %02X != %02X"
+                      % (k, e._last_er2_rb, chunk), file=sys.stderr)
+                failed = k
+                break
+        if failed is None:
+            break
+        print("WARNING: data chunk %d failed (attempt %d); restarting image"
+              % (failed, attempt + 1), file=sys.stderr)
+        time.sleep(0.05)
+    else:
+        print("ERROR: image load failed after 3 attempts", file=sys.stderr)
+        return 1
     commit = IDX_COMMIT_CLR if args.clear_state else IDX_COMMIT
     ok, e = write_er2(e, commit)
     if not ok:
