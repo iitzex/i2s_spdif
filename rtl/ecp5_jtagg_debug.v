@@ -111,6 +111,35 @@ module ecp5_jtagg_debug #(
     );
 `endif
 
+    // ---- JTAGG output input bank (jtck NEGEDGE) ---------------------------
+    // JTDI/JSHIFT/JUPDATE/JCE1/JCE2 are registered/combinational outputs of
+    // the JTAGG primitive launched at the JTCK POSEDGE.  Fabric FFs sampling
+    // them at the same posedge are hold-critical paths whose slack is pure
+    // clock skew -- nextpnr does not analyze JTAGG-output clocks, so the
+    // result depends on placement (the MEASURE=1 build broke every ER2
+    // commit this way while the normal build of the same RTL worked).
+    // Capturing at the NEGEDGE gives half a TCK period of margin, which no
+    // placement can violate.  The bank delays visibility by half a cycle
+    // but preserves the (JTDI, JSHIFT, ...) pairing exactly, so the FSMs
+    // below are bit-for-bit unchanged.  Output side (JTDO1/JTDO2) is NOT
+    // banked: the JTAGG registers those on its negedge, so they must keep
+    // launching at the fabric posedge.
+    /* verilator lint_off PROCASSINIT */
+    reg jtdi_n   = 1'b0;
+    reg jshift_n = 1'b0;
+    reg jce1_n   = 1'b0;
+    reg jce2_n   = 1'b0;
+    reg jupdate_n = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+
+    always @(negedge jtck) begin
+        jtdi_n    <= jtdi;
+        jshift_n  <= jshift;
+        jce1_n    <= jce1;
+        jce2_n    <= jce2;
+        jupdate_n <= jupdate;
+    end
+
     // ---- Probe synchronization + channel mux -----------------------------
     /* verilator lint_off PROCASSINIT */
     reg [CHANNELS*32-1:0] probe_meta = {(CHANNELS*32){1'b0}};
@@ -134,8 +163,8 @@ module ecp5_jtagg_debug #(
     /* verilator lint_on UNUSEDSIGNAL */
     assign jtck_out    = jtck;
     assign channel_out = channel;
-    assign er1_capture = jce1 && !jce1_q;
-    assign er1_shift   = jce1 && jshift;
+    assign er1_capture = jce1_n && !jce1_q;
+    assign er1_shift   = jce1_n && jshift_n;
 
     // ---- ER1: capture on JCE1 rising, shift out LSB first ----------------
     always @(posedge jtck or negedge jrstn) begin
@@ -143,10 +172,10 @@ module ecp5_jtagg_debug #(
             er1_dr <= 32'd0;
             jce1_q <= 1'b0;
         end else begin
-            jce1_q <= jce1;
-            if (jce1 && !jce1_q)
+            jce1_q <= jce1_n;
+            if (jce1_n && !jce1_q)
                 er1_dr <= selected;
-            else if (jce1 && jshift)
+            else if (jce1_n && jshift_n)
                 er1_dr <= {1'b0, er1_dr[31:1]};
         end
     end
@@ -157,10 +186,10 @@ module ecp5_jtagg_debug #(
             er2_dr <= 8'd0;
             jce2_q <= 1'b0;
         end else begin
-            jce2_q <= jce2;
-            if (jce2 && !jce2_q)
+            jce2_q <= jce2_n;
+            if (jce2_n && !jce2_q)
                 er2_dr <= {1'b0, channel[6:0]};
-            else if (jce2 && jshift)
+            else if (jce2_n && jshift_n)
                 er2_dr <= {1'b0, er2_dr[7:1]};
         end
     end
@@ -224,16 +253,16 @@ module ecp5_jtagg_debug #(
             er1_seen <= 1'b0;
             er2_commit_r <= 1'b0;
         end else begin
-            jshift_q <= jshift;
-            if (jce2 && !jce2_q)
+            jshift_q <= jshift_n;
+            if (jce2_n && !jce2_q)
                 er2_bit <= 4'd0;
             else if (jshift_q && (er2_bit < 4'd8)) begin
-                er2_in  <= {jtdi, er2_in[7:1]};  // LSB-first serial in
+                er2_in  <= {jtdi_n, er2_in[7:1]};  // LSB-first serial in
                 er2_bit <= er2_bit + 4'd1;
             end
-            if (jce1 && !jce1_q)
+            if (jce1_n && !jce1_q)
                 er1_seen <= 1'b1;
-            if (jupdate) begin
+            if (jupdate_n) begin
                 if (er2_in[7]) begin
                     // commit the pending ER2 write, then self-clear the
                     // enable bit so later Update-DRs cannot re-commit it.

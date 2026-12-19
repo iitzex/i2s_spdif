@@ -136,9 +136,10 @@ def decode_ch12(v):
 
 
 def decode_ch13(v):
-    # {F8, freq_idx[5:0], 2'b00, peak[23:8]} -- MEASURE builds only; in normal
-    # builds the F8 signature never matches and the channel reads as absent.
-    # freq_idx sits at bits [23:18], right after the signature byte.
+    # MEASURE builds: {F8, freq_idx[5:0], 2'b00, peak[23:8]} (test-tone sweep
+    # peak, peq_response.py).  Normal builds reuse ch13 for the PEQ loader
+    # dbg window (same F8 tag, different payload) -- this decoder will
+    # MISREAD it; only run sweep measurements against MEASURE=1 bitstreams.
     return {"raw": v, "freq_idx": (v >> 18) & 0x3F,
             "peak24": ((v & 0xFFFF) << 8) | 0x80}
 

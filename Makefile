@@ -210,12 +210,15 @@ sim_jtag: $(BUILD)/$(JTAG_BIN) $(BUILD)/tb_ecp5_jtagg_ila
 	$(VVP) $(BUILD)/$(JTAG_BIN)
 	$(VVP) $(BUILD)/tb_ecp5_jtagg_ila
 
-$(BUILD)/$(JTAG_BIN): $(JTAG_TB) rtl/ecp5_jtagg_debug.v | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $^
+# tb/jtag_tap_model.vh is included by the TB -- a dependency, or edits to it
+# leave stale binaries (bit us once)
+$(BUILD)/$(JTAG_BIN): $(JTAG_TB) tb/jtag_tap_model.vh rtl/ecp5_jtagg_debug.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(JTAG_TB) rtl/ecp5_jtagg_debug.v
 
-$(BUILD)/tb_ecp5_jtagg_ila: tb/tb_ecp5_jtagg_ila.v rtl/ecp5_jtagg_debug.v rtl/peq_coef_load.v \
+$(BUILD)/tb_ecp5_jtagg_ila: tb/tb_ecp5_jtagg_ila.v tb/jtag_tap_model.vh \
+		rtl/ecp5_jtagg_debug.v rtl/peq_coef_load.v \
 		rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $^
+	$(IVERILOG) $(IVFLAGS) -o $@ tb/tb_ecp5_jtagg_ila.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
 
 $(BUILD)/$(INPUT_MON_BIN): tb/tb_i2s_input_mon.v rtl/i2s_input_mon.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^

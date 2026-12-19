@@ -176,7 +176,7 @@ def main():
     for i in range(64):
         in_pk = dds_in_peak(i, bank, lut)
         meas = 20 * math.log10(peaks[i] / in_pk) if peaks[i] else -999
-        des = design_db(i, bank, banks)
+        des = design_db(i, bank, coeffs)
         delta = meas - des
         worst = max(worst, abs(delta))
         print(f"{FREQS[i]:8.1f} {meas:8.2f} {des:9.2f} {delta:7.2f}")
