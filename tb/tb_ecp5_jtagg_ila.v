@@ -11,6 +11,7 @@ module tb_ecp5_jtagg_ila;
     reg        sample_valid = 1'b0;
     reg [31:0] sample_data = 32'd0;
     reg        trigger = 1'b0;
+    reg        trig_alt = 1'b0;
     wire       ila_triggered, ila_frozen;
 
     wire [63:0] probes = {32'hBEEF_0001, 32'hCAFE_0000};
@@ -18,7 +19,7 @@ module tb_ecp5_jtagg_ila;
     ecp5_jtagg_ila #(.CHANNELS(2), .DEPTH(16), .POST_LEN(4), .PRE_MIN(4)) dut (
         .probes(probes), .clk(clk), .reset_n(reset_n), .arm(1'b0),
         .capture_en(1'b1), .sample_valid(sample_valid),
-        .sample_data(sample_data), .trigger(trigger),
+        .sample_data(sample_data), .trigger(trigger), .trig_alt(trig_alt),
         .ila_triggered(ila_triggered), .ila_frozen(ila_frozen)
     );
 
@@ -128,6 +129,82 @@ module tb_ecp5_jtagg_ila;
         expect32(v32, 32'hBEEF_0001, "auto ch1");
         dr_read32(v32);
         expect32(v32, 32'hCAFE_0000, "auto wraps to ch0, skips ILA");
+
+        // ---- software-selectable trigger source (ER2 control writes) ------
+        // Control write value 0b111_a_sss (0x70..0x77): a=arm strobe,
+        // sss=source.  Here: DEPTH=16, POST_LEN=4 -> full window at 12 pre.
+
+        // (a) src=3 "full" + arm: fires when 12 samples stored since arm;
+        //     no external trigger pulse at all.
+        ir_load(IR_ER2);
+        dr_write8(8'h80 | 8'h7B);               // 111_1_011: arm, src=3
+        ir_load(IR_ER1);
+        repeat (4) @(posedge clk);              // ctl_src/ctl_arm sync to clk
+        for (i = 300; i < 312; i = i + 1) push(i[31:0]);   // pre region fills
+        for (i = 312; i < 316; i = i + 1) push(i[31:0]);   // POST_LEN samples
+        repeat (2) @(posedge clk);
+        if (!ila_frozen) begin
+            errors = errors + 1;
+            $display("FAIL src=full: ILA not frozen after 16 samples");
+        end
+        select_ch(8'd2);
+        dr_read32(v32);
+        expect32(v32, {8'hA6, 1'b1, 1'b1, 6'd0, 16'd16},
+                 "src=full capture_len=DEPTH");
+        select_ch(8'd4);
+        dr_read32(v32);
+        expect32(v32, {8'hA7, 16'd12, 5'b00000, 3'd3},
+                 "STATUS2 trig_offset=12 src readback=3");
+
+        // (b) src=1 trig_alt + arm: alternate trigger input drives capture.
+        ir_load(IR_ER2);
+        dr_write8(8'h80 | 8'h79);               // 111_1_001: arm, src=1
+        ir_load(IR_ER1);
+        repeat (4) @(posedge clk);
+        for (i = 400; i < 404; i = i + 1) push(i[31:0]);   // fill PRE_MIN
+        @(negedge clk); trig_alt = 1'b1;
+        @(negedge clk); trig_alt = 1'b0;
+        for (i = 404; i < 408; i = i + 1) push(i[31:0]);
+        repeat (2) @(posedge clk);
+        if (!ila_frozen) begin
+            errors = errors + 1;
+            $display("FAIL src=trig_alt: ILA not frozen");
+        end
+        select_ch(8'd2);
+        dr_read32(v32);
+        expect32(v32, {8'hA6, 1'b1, 1'b1, 6'd0, 16'd8},
+                 "src=trig_alt capture_len=8");
+        select_ch(8'd4);
+        dr_read32(v32);
+        expect32(v32, {8'hA7, 16'd4, 5'b00000, 3'd1},
+                 "STATUS2 trig_offset=4 src readback=1");
+
+        // (c) back to default src=0: the external trigger input works again.
+        ir_load(IR_ER2);
+        dr_write8(8'h80 | 8'h78);               // 111_1_000: arm, src=0
+        ir_load(IR_ER1);
+        repeat (4) @(posedge clk);
+        for (i = 500; i < 504; i = i + 1) push(i[31:0]);
+        @(negedge clk); trigger = 1'b1;
+        @(negedge clk); trigger = 1'b0;
+        for (i = 504; i < 508; i = i + 1) push(i[31:0]);
+        repeat (2) @(posedge clk);
+        if (!ila_frozen) begin
+            errors = errors + 1;
+            $display("FAIL src=default: ILA not frozen");
+        end
+        select_ch(8'd4);
+        dr_read32(v32);
+        expect32(v32, {8'hA7, 16'd4, 5'b00000, 3'd0},
+                 "STATUS2 src readback=0");
+
+        // (d) non-control channel select must NOT change the source.
+        select_ch(8'd0);
+        dr_read32(v32);
+        expect32(v32, 32'hCAFE_0000, "channel select after control writes");
+        select_ch(8'd4);
+        dr_read32(v32);
+        expect32(v32[2:0], 3'd0, "src unchanged by channel select");
 
         if (errors == 0) $display("RESULT: PASS ecp5_jtagg_ila");
         else             $display("RESULT: FAIL ecp5_jtagg_ila (%d)", errors);

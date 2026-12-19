@@ -44,7 +44,11 @@ module ecp5_jtagg_debug #(
     output wire        er1_capture,     // pulse: ER1 Capture-DR edge
     output wire        er1_shift,       // level: ER1 Shift-DR in progress
     input  wire        er1_stream_en,   // override JTDO1 with stream bit
-    input  wire        er1_stream_bit
+    input  wire        er1_stream_bit,
+    // ER2 write observation (used by ecp5_jtagg_ila for reserved-index
+    // control writes; the channel state machine itself is unchanged):
+    output wire        er2_commit,      // pulse: an ER2 write committed
+    output wire [6:0]  er2_wdata        // committed 7-bit payload
 );
 
 `ifdef SIM
@@ -172,8 +176,13 @@ module ecp5_jtagg_debug #(
     /* verilator lint_off PROCASSINIT */
     reg auto_rot = 1'b0;   // auto-rotate scan mode
     reg er1_seen = 1'b0;   // an ER1 capture happened since the last advance
+    reg er2_commit_r = 1'b0; // one-JTCK pulse: an ER2 write committed
     /* verilator lint_on PROCASSINIT */
-    
+
+    assign er2_commit = er2_commit_r;
+    // er2_in[6:0] is stable at the commit edge (only bit7 self-clears).
+    assign er2_wdata  = er2_in[6:0];
+
     always @(posedge jtck or negedge jrstn) begin
         if (!jrstn) begin
             er2_in   <= 8'd0;
@@ -182,6 +191,7 @@ module ecp5_jtagg_debug #(
             jshift_q <= 1'b0;
             auto_rot <= 1'b0;
             er1_seen <= 1'b0;
+            er2_commit_r <= 1'b0;
         end else begin
             jshift_q <= jshift;
             if (jce2 && !jce2_q)
@@ -200,6 +210,7 @@ module ecp5_jtagg_debug #(
                     // channel selection may advance an auto scan.
                     er2_in[7] <= 1'b0;
                     er1_seen  <= 1'b0;
+                    er2_commit_r <= 1'b1;
                     if (er2_in[6:0] == 7'h7F) begin
                         auto_rot <= 1'b1;
                         channel  <= 8'd0;
@@ -207,11 +218,16 @@ module ecp5_jtagg_debug #(
                         auto_rot <= 1'b0;
                         channel  <= {1'b0, er2_in[6:0]};
                     end
-                end else if (auto_rot && er1_seen) begin
-                    channel <= (channel >= AUTO_N[7:0] - 8'd1) ? 8'd0
-                                                         : channel + 8'd1;
-                    er1_seen <= 1'b0;
+                end else begin
+                    er2_commit_r <= 1'b0;
+                    if (auto_rot && er1_seen) begin
+                        channel <= (channel >= AUTO_N[7:0] - 8'd1) ? 8'd0
+                                                             : channel + 8'd1;
+                        er1_seen <= 1'b0;
+                    end
                 end
+            end else begin
+                er2_commit_r <= 1'b0;
             end
         end
     end

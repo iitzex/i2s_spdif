@@ -9,7 +9,11 @@
 //   CHANNELS+0  ILA_STATUS   {8'hA6, frozen, triggered, 6'd0, capture_len[15:0]}
 //   CHANNELS+1  ILA_DATA     burst readout (see below); single 32-bit read
 //                            returns window[0]
-//   CHANNELS+2  ILA_STATUS2  {8'hA7, trig_offset[15:0], 8'd0}
+//   CHANNELS+2  ILA_STATUS2  {8'hA7, trig_offset[15:0], 3'b000, ctl_src}
+//
+// Trigger source is software-selectable: any ER2 write with bits[6:4]==111
+// (value 0x70..0x77) sets ctl_src=bits[2:0] and, with bit[3]=1, re-arms the
+// ILA.  See the localparam SRC_* list below for the source map.
 //
 // Readout protocol (manual channel mode; auto-rotate must be off):
 //   1. Select ILA_STATUS, ER1 read 32 bits. The Capture-DR edge rewinds the
@@ -40,7 +44,8 @@ module ecp5_jtagg_ila #(
     input  wire        capture_en,
     input  wire        sample_valid,
     input  wire [31:0] sample_data,
-    input  wire        trigger,
+    input  wire        trigger,     // trigger source 0 (default: underrun)
+    input  wire        trig_alt,    // trigger source 1 (e.g. PEQ clip event)
     output wire        ila_triggered,
     output wire        ila_frozen
 );
@@ -52,6 +57,81 @@ module ecp5_jtagg_ila #(
     wire [7:0]  channel;
     wire        er1_capture;
     wire        er1_shift;
+    wire        er2_commit;
+    wire [6:0]  er2_wdata;
+
+    // ---- ER2-reserved control write (software-selectable trigger) ---------
+    // ER2 write values with bits[6:4] == 3'b111 (0x70..0x77) never collide
+    // with channel selects (0..CHANNELS+2) or the 0x7F auto-rotate code:
+    //   bit[3]   = arm strobe (re-arm the ILA on this write)
+    //   bit[2:0] = trigger source select
+    // The channel register also receives the value (clamped read -> ch0),
+    // and auto-rotate is left, exactly like any other channel select write.
+    // Current source map (top_i2s_spdif):
+    //   0 = underrun (spdif_tx elastic-repeat event)
+    //   1 = PEQ clip event
+    //   2 = immediate (trigger constant 1: fires at PRE_MIN, window 256)
+    //   3 = full (wrapper counts samples since arm; fires at DEPTH-POST_LEN,
+    //       giving the maximum window, capture_len = DEPTH)
+    // The selected source is readable in ILA_STATUS2 bits[2:0].
+    localparam [2:0] SRC_PEQ_CLIP  = 3'd1;  // 0 = underrun (default, no param)
+    localparam [2:0] SRC_IMMEDIATE = 3'd2;
+    localparam [2:0] SRC_FULL      = 3'd3;
+
+    /* verilator lint_off PROCASSINIT */
+    reg [2:0]  ctl_src_q     = 3'd0;    // selected trigger source (JTCK dom)
+    reg        ctl_arm_toggle = 1'b0;  // toggles on control arm writes
+    /* verilator lint_on PROCASSINIT */
+
+    // No reset term: POR initializers above; ctl_src only changes by write.
+    always @(posedge jtck) begin
+        if (er2_commit && (er2_wdata[6:4] == 3'b111)) begin
+            ctl_src_q <= er2_wdata[2:0];
+            if (er2_wdata[3])
+                ctl_arm_toggle <= ~ctl_arm_toggle;
+        end
+    end
+
+    // ctl_src_q crosses into the sample clock domain: rare-changing 3 bits,
+    // 2FF sync per bit is enough.
+    /* verilator lint_off PROCASSINIT */
+    reg [2:0] ctl_src_meta = 3'd0, ctl_src_sync = 3'd0;
+    /* verilator lint_on PROCASSINIT */
+    always @(posedge clk) begin
+        ctl_src_meta <= ctl_src_q;
+        ctl_src_sync <= ctl_src_meta;
+    end
+
+    // ctl_arm_toggle (JTCK) -> sample-domain pulse, same shape as rearm.
+    /* verilator lint_off PROCASSINIT */
+    reg [2:0] ctl_arm_sync = 3'd0;
+    /* verilator lint_on PROCASSINIT */
+    always @(posedge clk) ctl_arm_sync <= {ctl_arm_sync[1:0], ctl_arm_toggle};
+    wire ctl_arm_pulse = ctl_arm_sync[2] ^ ctl_arm_sync[1];
+
+    // Source 3 "full": count samples since arm; fires when the pre-trigger
+    // region is saturated (pre_cap = DEPTH - POST_LEN), so the frozen
+    // window is the whole BRAM (capture_len = DEPTH).
+    localparam integer PRE_FILL_T = DEPTH - POST_LEN;
+    /* verilator lint_off PROCASSINIT */
+    reg [11:0] pre_fill = 12'd0;
+    /* verilator lint_on PROCASSINIT */
+    always @(posedge clk) begin
+        if (!reset_n || arm || ctl_arm_pulse)
+            pre_fill <= 12'd0;
+        else if (sample_valid && capture_en && (pre_fill < PRE_FILL_T[11:0]))
+            pre_fill <= pre_fill + 12'd1;
+    end
+
+    reg trig_sel_r;
+    always @(posedge clk) begin
+        case (ctl_src_sync)
+            SRC_PEQ_CLIP:  trig_sel_r <= trig_alt;
+            SRC_IMMEDIATE: trig_sel_r <= 1'b1;
+            SRC_FULL:      trig_sel_r <= (pre_fill >= PRE_FILL_T[11:0]);
+            default:       trig_sel_r <= trigger;   // 0 = underrun (default)
+        endcase
+    end
 
     wire [31:0] ila_rd_data;
     wire        ila_triggered_rd;
@@ -63,7 +143,9 @@ module ecp5_jtagg_ila #(
 
     wire [31:0] status_word  = {8'hA6, ila_frozen_rd, ila_triggered_rd,
                                 6'd0, ila_capture_len[15:0]};
-    wire [31:0] status2_word = {8'hA7, ila_trig_offset[15:0], 8'd0};
+    // low byte: {5'b00000, ctl_src_q} -- selected trigger source readback
+    // (exactly 32 bits: every probe channel must stay word-aligned)
+    wire [31:0] status2_word = {8'hA7, ila_trig_offset[15:0], 5'b00000, ctl_src_q};
 
     // Stream sequencer state (JTCK domain)
     /* verilator lint_off PROCASSINIT */
@@ -104,9 +186,10 @@ module ecp5_jtagg_ila #(
     datapath_ila_bram #(
         .DATA_W(32), .DEPTH(DEPTH), .POST_LEN(POST_LEN), .PRE_MIN(PRE_MIN)
     ) u_ila (
-        .clk(clk), .reset_n(reset_n), .arm(arm | arm_pulse),
+        .clk(clk), .reset_n(reset_n),
+        .arm(arm | arm_pulse | ctl_arm_pulse),
         .capture_en(capture_en),
-        .sample_valid(sample_valid), .data(sample_data), .trigger(trigger),
+        .sample_valid(sample_valid), .data(sample_data), .trigger(trig_sel_r),
         .rd_clk(jtck), .rd_rewind(ila_rewind), .rd_advance(ila_advance),
         .rd_burst_start(1'b0), .rd_burst_valid(), .rd_burst_done(),
         .rd_data(ila_rd_data),
@@ -125,7 +208,9 @@ module ecp5_jtagg_ila #(
         .er1_capture(er1_capture),
         .er1_shift(er1_shift),
         .er1_stream_en(stream_on),
-        .er1_stream_bit(shift_reg[0])
+        .er1_stream_bit(shift_reg[0]),
+        .er2_commit(er2_commit),
+        .er2_wdata(er2_wdata)
     );
 
     always @(posedge jtck) begin

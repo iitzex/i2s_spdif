@@ -55,6 +55,8 @@ module i2s_spdif_fifo #(
     output wire ila_sample_valid,
     output wire [31:0] ila_sample_data,
     output wire ila_trigger,
+    // one-cycle pulse per PEQ saturation event (ILA alt trigger source)
+    output wire peq_clip_ev,
     output wire led_n
 );
 
@@ -277,7 +279,8 @@ module i2s_spdif_fifo #(
     // output is registered and stable for the whole subframe slot that
     // spdif_tx latches at start_tx.
     wire [3:0]         peq_clip;
-    wire               peq_clip_ev;
+    // peq_clip_ev is an output port (declared above); it drives peq_clip_cnt
+    // below and the top-level ILA alt-trigger source.
 
     peq_stereo u_peq (
         .clk(core_clk),

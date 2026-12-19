@@ -300,6 +300,29 @@ def select(e, channel):
     return False, e
 
 
+def write_er2(e, value):
+    """Raw ER2 write of `value` (7 bits; bit7 enable set internally).
+
+    Used for ecp5_jtagg_ila control writes (value 0x70..0x77).  The write
+    also lands in the channel register (readback clamps to ch0), so the
+    caller must select() a real channel before its next ER1 read.  Keeps
+    the deferred-verify bookkeeping consistent with read32().
+    Returns (ok, jtag).
+    """
+    value &= 0x7F
+    for _ in range(6):
+        try:
+            rb = _pkt_select_verify(e.jtag, value)
+            e._fast_sel = value
+            if (rb & 0x7F) != value:
+                raise RuntimeError("ER2 write verify: got %02X" % (rb & 0x7F,))
+            return True, e
+        except Exception:
+            pass
+        e = recover(e)
+    return False, e
+
+
 def read32(e, channel):
     """Select `channel` and read its ER1 word; returns (value|None, jtag).
 

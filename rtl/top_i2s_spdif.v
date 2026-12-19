@@ -144,6 +144,7 @@ module top_i2s_spdif #(
         .ila_sample_valid(ila_sample_valid),
         .ila_sample_data(ila_sample_data),
         .ila_trigger(ila_trigger),
+        .peq_clip_ev(peq_clip_ev),
         .led_n(led_n)
     );
 
@@ -171,6 +172,7 @@ module top_i2s_spdif #(
     wire        ila_sample_valid;
     wire [31:0] ila_sample_data;
     wire        ila_trigger;
+    wire        peq_clip_ev;
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
@@ -196,7 +198,10 @@ module top_i2s_spdif #(
     // ecp5-JTAGG: single JTAGG instance, 14 probe channels plus
     // ILA_STATUS / ILA_DATA burst / ILA_STATUS2.  Channel probe map includes
     // Fs (ch12) and MEASURE tone peak (ch13).
-    // BRAM ILA captures {flags, sf_data_tx} per subframe, trigger=underrun.
+    // BRAM ILA captures {flags, sf_data_tx} per subframe.  Trigger source is
+    // software-selectable via an ER2 control write (see ecp5_jtagg_ila):
+    // default 0 = underrun, 1 = PEQ clip event, 2 = immediate, 3 = full
+    // window (capture_len = DEPTH).
     /* verilator lint_off PINCONNECTEMPTY */
     ecp5_jtagg_ila #(
         .CHANNELS(14), .DEPTH(512), .POST_LEN(128), .PRE_MIN(128)
@@ -209,6 +214,7 @@ module top_i2s_spdif #(
         .sample_valid(ila_sample_valid),
         .sample_data(ila_sample_data),
         .trigger(ila_trigger),
+        .trig_alt(peq_clip_ev),
         .ila_triggered(),
         .ila_frozen()
     );
