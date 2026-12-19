@@ -97,7 +97,10 @@ module tb_peq_stereo;
             @(posedge clk);
             @(negedge clk);
             sample_valid = 1'b0;
-            @(posedge clk);
+            // peq_engine registers sample_out/sample_ch_out at the END of its
+            // ~14-cycle update (inside the same subframe slot); wait it out so
+            // the registered result is stable when this task returns.
+            repeat (16) @(posedge clk);
             #1;
         end
     endtask

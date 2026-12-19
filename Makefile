@@ -43,7 +43,7 @@ BOARD_SRC = rtl/spdif_tx.v rtl/datapath_ila_bram.v rtl/spdif_rx_probe.v rtl/$(TO
 	rtl/ecp5_jtagg_debug.v rtl/ecp5_jtagg_ila.v \
 	rtl/fifo_async.v rtl/i2s_rx.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_input_mon.v \
 	rtl/i2s_activity_led.v rtl/dds_sweep.v \
-	rtl/fifo_read_ctrl.v rtl/peq_biquad.v rtl/peq_stereo.v \
+	rtl/fifo_read_ctrl.v rtl/peq_engine.v rtl/peq_stereo.v \
 	rtl/jitter_mon.v rtl/spdif_debug.v rtl/cdc_snapshot.v \
 	rtl/ref_stability_mon.v
 
@@ -88,7 +88,7 @@ sim_passthrough: $(BUILD)/$(PASS_BIN)
 
 $(BUILD)/$(PASS_BIN): $(PASS_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
+	rtl/peq_engine.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- Encoder cross-check: original golden vs spdif_tx ---------------------
@@ -118,19 +118,13 @@ DEBUG_BIN = tb_spdif_debug
 sim_debug: $(BUILD)/$(DEBUG_BIN)
 	$(VVP) $(BUILD)/$(DEBUG_BIN)
 
-$(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v rtl/spdif_rx_probe.v rtl/cdc_snapshot.v rtl/ref_stability_mon.v | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $^
+$(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v \
+	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/cdc_snapshot.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
+		rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
 
 # ---- JTAGG debug + BRAM ILA (ecp5-JTAGG) -----------------------------------
-JTAGG_TB  = tb/tb_ecp5_jtagg_debug.v
-JTAGG_BIN = tb_ecp5_jtagg_debug
-
-sim_jtag: $(BUILD)/$(JTAGG_BIN)
-	$(VVP) $(BUILD)/$(JTAGG_BIN)
-
-$(BUILD)/$(JTAGG_BIN): $(JTAGG_TB) rtl/ecp5_jtagg_debug.v | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $^
-
+# (rules defined below, after ILA section)
 # ---- ILA sample interface + BRAM ILA (ecp5-JTAGG) --------------------------
 ILA_TX_TB  = tb/tb_spdif_tx_ila.v
 ILA_TX_BIN = tb_spdif_tx_ila
@@ -174,14 +168,10 @@ $(BUILD)/tb_datapath_ila_bram_rand: tb/tb_datapath_ila_bram_rand.v rtl/datapath_
 $(BUILD)/$(ILA_TX_BIN): $(ILA_TX_TB) rtl/spdif_tx.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $(ILA_TX_TB) rtl/spdif_tx.v
 
-$(BUILD)/$(DEBUG_BIN): $(DEBUG_TB) rtl/spdif_debug.v \
-	rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v rtl/cdc_snapshot.v | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $(DEBUG_TB) rtl/spdif_debug.v \
-		rtl/cdc_snapshot.v rtl/spdif_rx_probe.v rtl/jitter_mon.v rtl/spdif_tx.v
 
 # ---- PEQ biquad unit self-check --------------------------------------------
-PEQ_TB  = tb/tb_peq_biquad.v
-PEQ_BIN = tb_peq_biquad
+PEQ_TB  = tb/tb_peq_engine.v
+PEQ_BIN = tb_peq_engine
 PEQ_STEREO_TB  = tb/tb_peq_stereo.v
 PEQ_STEREO_BIN = tb_peq_stereo
 
@@ -189,11 +179,11 @@ sim_peq: $(BUILD)/$(PEQ_BIN) $(BUILD)/$(PEQ_STEREO_BIN)
 	$(VVP) $(BUILD)/$(PEQ_BIN)
 	$(VVP) $(BUILD)/$(PEQ_STEREO_BIN)
 
-$(BUILD)/$(PEQ_BIN): $(PEQ_TB) rtl/peq_biquad.v | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_TB) rtl/peq_biquad.v
+$(BUILD)/$(PEQ_BIN): $(PEQ_TB) rtl/peq_engine.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_TB) rtl/peq_engine.v
 
-$(BUILD)/$(PEQ_STEREO_BIN): $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_biquad.v | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_biquad.v
+$(BUILD)/$(PEQ_STEREO_BIN): $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_engine.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(PEQ_STEREO_TB) rtl/peq_stereo.v rtl/peq_engine.v
 
 # ---- board path helper unit checks -----------------------------------------
 INPUT_MON_BIN = tb_i2s_input_mon
@@ -242,7 +232,7 @@ sim_board: $(BUILD)/$(BOARD_BIN)
 
 $(BUILD)/$(BOARD_BIN): $(BOARD_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_biquad.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
+	rtl/peq_engine.v rtl/peq_stereo.v rtl/spdif_rx_probe.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- Verilator lint (P2/P3 hygiene; non-fail, baseline is current count) ---
@@ -265,7 +255,7 @@ sim_p3_2a: $(BUILD)/$(P32_BIN)
 
 $(BUILD)/$(P32_BIN): $(P32_TB) rtl/spdif_tx.v rtl/i2s_rx.v rtl/fifo_async.v \
 	rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
+	rtl/peq_engine.v rtl/peq_stereo.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- P3-1 Fs detection (44.1/48 kHz bank select) ---------------------------
@@ -331,7 +321,7 @@ replay: $(BUILD)/$(REPLAY_BIN)
 
 $(BUILD)/$(REPLAY_BIN): $(REPLAY_TB) $(CHECK_SRC) rtl/spdif_tx.v rtl/i2s_rx.v \
 	rtl/fifo_async.v rtl/i2s_spdif_fifo.v rtl/fs_detect.v rtl/i2s_activity_led.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
-	rtl/peq_biquad.v rtl/peq_stereo.v | $(BUILD)
+	rtl/peq_engine.v rtl/peq_stereo.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) $(REPLAY_DEF) -o $@ $^
 
 synth: synth-board
