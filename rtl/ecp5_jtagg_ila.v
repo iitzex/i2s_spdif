@@ -195,14 +195,24 @@ module ecp5_jtagg_ila #(
     // ILA read-port pulses, combinational so they land on the capture /
     // shift edge that needs them:
     //  - status capture: rewind to window[0]
-    //  - data capture: advance (prefetch window[1] into rd_data)
-    //  - bit 29 of each word: advance again so rd_data holds the word
-    //    after next in time to latch it at bit 2 of the following word
+    //  - data capture: advance (window[0] is in rd_data; the capture latches
+    //    it and steps the pointer to window[1])
+    //  - first shift edge of each FOLLOWING word (bit_cnt==0 after the
+    //    bit-31 wrap, and only when the scan really continues into the next
+    //    word): advance so rd_data holds word k+1 in time for the next_word
+    //    latch at bit 2.  A one-word-per-access walk leaves Shift-DR after
+    //    bit 31, so stream_shift is low at the would-be advance edge and the
+    //    pointer advances exactly once per access, at its Capture-DR -- that
+    //    keeps the host --slow readout word-aligned (an advance at bit 29
+    //    fired in both modes and skipped every second word).
+    //    word_cnt is 0 for the first word (the capture edge already
+    //    advanced) and burst_len-1 for the last (nothing left to prefetch).
 
     wire ila_rewind  = status_capture;
     wire ila_advance = data_capture ||
-                       (stream_shift && (bit_cnt == 5'd29) &&
-                        (word_cnt + 32'd2 < burst_len));
+                       (stream_shift && (bit_cnt == 5'd0) &&
+                        (word_cnt != 32'd0) &&
+                        (word_cnt + 32'd1 < burst_len));
 
     /* verilator lint_off PINCONNECTEMPTY */
     datapath_ila_bram #(

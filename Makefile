@@ -147,6 +147,8 @@ sim_ila_bram: $(BUILD)/$(ILA_BRAM_BIN) $(BUILD)/tb_datapath_ila_bram_params \
 	$(VVP) $(BUILD)/tb_ila_rand_small +SEED=4242 +ROUNDS=100
 	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=64 -DCFG_POST=1 -DCFG_PRE=0 -o $(BUILD)/tb_ila_rand_wide tb/tb_datapath_ila_bram_rand.v rtl/datapath_ila_bram.v
 	$(VVP) $(BUILD)/tb_ila_rand_wide +SEED=777 +ROUNDS=100
+	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=2 -DCFG_POST=1 -DCFG_PRE=1 -o $(BUILD)/tb_ila_rand_min tb/tb_datapath_ila_bram_rand.v rtl/datapath_ila_bram.v
+	$(VVP) $(BUILD)/tb_ila_rand_min +SEED=99 +ROUNDS=100
 	@for bad in BAD_DEPTH BAD_DEPTH1 BAD_POST BAD_POST_NEG BAD_PRE_MIN BAD_PRE_NEG; do \
 		$(IVERILOG) $(IVFLAGS) -D$$bad -o $(BUILD)/tb_ila_guard \
 			tb/tb_datapath_ila_bram_guard.v rtl/datapath_ila_bram.v || \
@@ -208,9 +210,15 @@ $(BUILD)/$(ACTIVITY_BIN): $(ACTIVITY_TB) rtl/i2s_activity_led.v | $(BUILD)
 JTAG_TB  = tb/tb_ecp5_jtagg_debug.v
 JTAG_BIN = tb_ecp5_jtagg_debug
 
-sim_jtag: $(BUILD)/$(JTAG_BIN) $(BUILD)/tb_ecp5_jtagg_ila
+sim_jtag: $(BUILD)/$(JTAG_BIN) $(BUILD)/tb_ecp5_jtagg_ila $(BUILD)/tb_ecp5_jtagg_ila_rand
 	$(VVP) $(BUILD)/$(JTAG_BIN)
 	$(VVP) $(BUILD)/tb_ecp5_jtagg_ila
+	$(VVP) $(BUILD)/tb_ecp5_jtagg_ila_rand +SEED=1 +ROUNDS=12
+	$(VVP) $(BUILD)/tb_ecp5_jtagg_ila_rand +SEED=271828 +ROUNDS=12
+	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=32 -DCFG_POST=6 -DCFG_PRE=6 \
+		-DCFG_CHANNELS=3 -o $(BUILD)/tb_jtagg_ila_rand_cfg \
+		tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
+	$(VVP) $(BUILD)/tb_jtagg_ila_rand_cfg +SEED=424242 +ROUNDS=8
 
 # tb/jtag_tap_model.vh is included by the TB -- a dependency, or edits to it
 # leave stale binaries (bit us once)
@@ -221,6 +229,11 @@ $(BUILD)/tb_ecp5_jtagg_ila: tb/tb_ecp5_jtagg_ila.v tb/jtag_tap_model.vh \
 		rtl/ecp5_jtagg_debug.v rtl/peq_coef_load.v \
 		rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ tb/tb_ecp5_jtagg_ila.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
+
+$(BUILD)/tb_ecp5_jtagg_ila_rand: tb/tb_ecp5_jtagg_ila_rand.v tb/jtag_tap_model.vh \
+		rtl/ecp5_jtagg_debug.v rtl/peq_coef_load.v \
+		rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
 
 $(BUILD)/$(INPUT_MON_BIN): tb/tb_i2s_input_mon.v rtl/i2s_input_mon.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
@@ -459,6 +472,7 @@ clean:
 VENDOR_SRC ?= ../ecp5-JTAGG
 VENDOR_FILES = rtl/ecp5_jtagg_debug.v rtl/ecp5_jtagg_ila.v \
 	rtl/datapath_ila_bram.v tb/tb_ecp5_jtagg_debug.v tb/tb_ecp5_jtagg_ila.v \
+	tb/tb_ecp5_jtagg_ila_rand.v \
 	tb/tb_datapath_ila_bram.v tb/tb_datapath_ila_bram_guard.v \
 	tb/tb_datapath_ila_bram_params.v tb/tb_datapath_ila_bram_rand.v \
 	tb/jtag_tap_model.vh host/dirtyjtag.py host/jtag_common.py host/ila_read.py
