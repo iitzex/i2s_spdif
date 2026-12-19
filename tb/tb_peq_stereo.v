@@ -52,7 +52,10 @@ module tb_peq_stereo;
 
     always #5 clk = ~clk;
 
+    wire [479:0] dut_defs;
     peq_stereo dut (
+        .coef_defaults(dut_defs),
+        .coef_active(dut_defs),
         .clk(clk),
         .reset_n(reset_n),
         .sample_valid(sample_valid),
@@ -67,11 +70,14 @@ module tb_peq_stereo;
     // only to prove the clip counter still counts: full-scale DC overdrive
     // saturates it (2 transient clips), while the scaled board instance cannot.
     wire [3:0]  nom_clip_cnt;
+    wire [479:0] nom_defs;
 
     peq_stereo #(
         .B0(24'sh008188), .B1(24'shFF09F1), .B2(24'sh00770B),
         .A1(24'shFF09F1), .A2(24'sh007893)
     ) dut_nominal (
+        .coef_defaults(nom_defs),
+        .coef_active(nom_defs),
         .clk(clk),
         .reset_n(reset_n),
         .sample_valid(sample_valid),
