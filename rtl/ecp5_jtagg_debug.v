@@ -213,11 +213,18 @@ module ecp5_jtagg_debug #(
     reg auto_rot = 1'b0;   // auto-rotate scan mode
     reg er1_seen = 1'b0;   // an ER1 capture happened since the last advance
     reg er2_commit_r = 1'b0; // one-JTCK pulse: an ER2 write committed
+    reg [6:0] er2_wdata_q = 7'd0; // payload latched at the commit edge
     /* verilator lint_on PROCASSINIT */
 
     assign er2_commit = er2_commit_r;
-    // er2_in[6:0] is stable at the commit edge (only bit7 self-clears).
-    assign er2_wdata  = er2_in[6:0];
+    // er2_wdata is LATCHED at the commit edge (in the FSM below) and HELD
+    // until the next commit.  The host's fast path runs the ER2-readback
+    // access in the SAME USB packet, so er2_in is overwritten ~2 TCK after
+    // the commit; core-clock consumers sample wr_data 2-3 core_clk later,
+    // so at high TCK rates they would race the churn.  The latch makes the
+    // wr_data CDC rate-independent (at 2 MHz TCK it was safe by timing,
+    // which is why loads worked before the latch too).
+    assign er2_wdata = er2_wdata_q;
 
     // ---- toggle handoff shim (jtck domain, 2 FFs, next to the JTAGG) ------
     // er2_commit is a LEVEL stretched across the whole Update-DR state (the
@@ -252,6 +259,7 @@ module ecp5_jtagg_debug #(
             auto_rot <= 1'b0;
             er1_seen <= 1'b0;
             er2_commit_r <= 1'b0;
+            er2_wdata_q <= 7'd0;
         end else begin
             jshift_q <= jshift_n;
             if (jce2_n && !jce2_q)
@@ -271,6 +279,7 @@ module ecp5_jtagg_debug #(
                     er2_in[7] <= 1'b0;
                     er1_seen  <= 1'b0;
                     er2_commit_r <= 1'b1;
+                    er2_wdata_q  <= er2_in[6:0];   // latch at the commit edge
                     if (er2_in[6:0] == 7'h7F) begin
                         auto_rot <= 1'b1;
                         channel  <= 8'd0;

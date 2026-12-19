@@ -142,6 +142,42 @@ module tb_ecp5_jtagg_debug;
             expect32(v32, expected_ch(7), "stretched update selects ch7");
         end
 
+        // 7. er2_wdata is LATCHED at the commit and HELD until the next one:
+        //    the host's fast path runs the ER2-readback access in the same
+        //    USB packet, so er2_in is overwritten ~2 TCK after the commit --
+        //    core-clock consumers (peq_coef_load) must never see that churn
+        //    (2026-12-19 board bug: placement-dependent load corruption)
+        begin
+            ir_load(IR_ER2);
+            dr_write8(8'h80 | 8'd9);
+            idle_tcks(2);
+            if (dut.er2_wdata !== 7'd9) begin
+                $display("FAIL latch: er2_wdata=%h expected 09",
+                         dut.er2_wdata);
+                errors = errors + 1;
+            end else
+                $display("pass latch: er2_wdata holds the committed value");
+            // churn er2_in exactly like the readback access does (shift
+            // zeros through it while IR is still ER2)
+            dut.er2_in = 8'h00;
+            idle_tcks(4);
+            if (dut.er2_wdata !== 7'd9) begin
+                $display("FAIL latch: er2_wdata=%h churned, expected 09",
+                         dut.er2_wdata);
+                errors = errors + 1;
+            end else
+                $display("pass latch: er2_wdata immune to er2_in churn");
+            // the next commit re-latches
+            dr_write8(8'h80 | 8'd3);
+            idle_tcks(2);
+            if (dut.er2_wdata !== 7'd3) begin
+                $display("FAIL latch: er2_wdata=%h expected 03 after next write",
+                         dut.er2_wdata);
+                errors = errors + 1;
+            end else
+                $display("pass latch: next commit re-latches er2_wdata");
+        end
+
         if (errors == 0) $display("RESULT: PASS ecp5_jtagg_debug");
         else             $display("RESULT: FAIL ecp5_jtagg_debug (%d)", errors);
         $finish;
