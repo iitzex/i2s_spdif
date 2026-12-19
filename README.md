@@ -133,7 +133,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `fifo_read_ctrl.v` | core 域 **level-based prefill gate**（`PREFILL_WORDS`/`UNDERFILL_WORDS`）+ 真 underrun 計數（`tx_underrun`）+ `level_min/level_max` telemetry |
 | `peq_engine.v` | 多頻段 PEQ 核心：每聲道 N_BANDS 級聯 TDF2 biquad（Q8.15、48-bit accumulator、1st-order EF），**單一共用 24×24 乘法器分時復用**（每 band 7 cycles）；輸出 `busy` 與 TEMP `dbg`（FSM state） |
 | `peq_coef_load.v` | runtime 係數載入：ER2 0x6B–0x6F 協定（count-based framing；load 中僅 0x6E 特殊 = restart，其餘皆為 data）、JTCK→core CDC（busy-gated atomic copy）、POR = 編譯常數、commit 可附 state clear |
-| `peq_stereo.v` | 板級 PEQ 外殼：以**真實 channel bit** 選 L/R 獨立狀態；串接 `peq_coef_load`（runtime 係數）與 `peq_engine`（級聯濾波）；輸出 `sample_ch_out`（跟樣本同 pipeline）與 `dbg_peq_clip`（左右飽和取 max）。共用一組狀態會讓實際 Fs 變 88.2 kHz（+3 dB 跑到 2 kHz）並造成左右串音 |
+| `peq_stereo.v` | 板級 PEQ 外殼：以**真實 channel bit** 選 L/R 獨立狀態；串接 `peq_coef_load`（runtime 係數）與 `peq_engine`（級聯濾波）；輸出 `sample_ch_out`（跟樣本同 pipeline）與 `dbg_peq_clip`（左右飽和取 max）。共用一組狀態會讓實際 Fs 變 88.2 kHz（+3 dB 跑到 2 kHz）並造成左右串音。編譯係數影像定義在單一 `COEF_COMPILED`（同時是 `coef_active` port default 與 `coef_defaults` output 的來源） |
 | `fs_detect.v` | 以 CLK25 量 LRCK 週期分類 44.1/48 kHz，PEQ 係數 bank 選擇（偵測消失時保留 last bank） |
 | `i2s_activity_led.v` | I2S 樣本振幅轉為 U16 active-low PWM 音量燈；無新樣本時平滑衰減 |
 | `top_i2s_spdif.v` | 板級頂層：pass-through、clock、audio path、U16 音量燈、debug/JTAG 接線。**無外部 reset pin**（各域 POR 自動放行） |
@@ -145,7 +145,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `spdif_debug.v` | 所有 observation 集中於此：spdif_out 解碼比對、interval monitor、channel packing（**12 channels**）；跨域欄位經 `cdc_snapshot`（source 端 snapshot + toggle） |
 | `cdc_snapshot.v` | 原子 multi-bit CDC：source 端 `if(din!=snap) snap<=din; toggle<=~toggle`，dst 端 2FF toggle 後取 snapshot；取代逐 bit 2FF |
 | `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（spdif_out，debug/reference 用）；`spdif_pre`（Z/X/Y）已解出但未上 JTAG，保留供 probing |
-| `ecp5_jtagg_debug.v` / `ecp5_jtagg_ila.v` / `datapath_ila_bram.v` | ecp5-JTAGG：JTAGG ER1/ER2 debug port + BRAM ILA（512×32，trigger=underrun，burst 讀出），probe `CHANNELS=12` + ILA ch12–14；JTAGG 輸出在 JTCK negedge bank 進 fabric（ER2 placement-immune） |
+| `ecp5_jtagg_debug.v` / `ecp5_jtagg_ila.v` / `datapath_ila_bram.v` | ecp5-JTAGG：JTAGG ER1/ER2 debug port + BRAM ILA（512×32，trigger=underrun，burst 讀出），probe `CHANNELS=12` + ILA ch12–14；JTAGG 輸出在 JTCK negedge bank 進 fabric（ER2 placement-immune）；`er2_wdata` 在 commit edge latch（`wr_data` CDC 與 TCK rate 無關） |
 | `jitter_mon.v` | spdif_out / b1 edge-interval 統計 |
 
 （舊 `sync_2ff.v` 已刪除：最後四個實例被 `cdc_snapshot` 取代。）
@@ -511,7 +511,14 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
   `in_load` 優先：僅 `0x6E` restart，其餘皆為 data；`0x6C` 的 abort 語意
   移除（host 從不送、load 外語意與 re-lock 相同），host 對含 `0x6E`
   chunk 的影像預先拒絕。TB 回歸：0x6B/0x6C 當 data、0x6E restart、
-  tight-pair 完整影像 bit-exact。
+  tight-pair 完整影像 bit-exact。板上驗收：jpop 載入 → bare
+  `--clear-state`（defaults image）→ `armed=1`，defaults image 真正
+  commit，且冪等。
+- **RTL review 精簡（行為不變）**：`er2_wdata` 在 commit edge latch
+  （`wr_data` CDC 與 TCK rate 無關的 hardening；2 MHz TCK 下原本就安全）；
+  `peq_stereo` 編譯係數影像收斂為單一 `COEF_COMPILED`；loader
+  commit/commit+clear 分支合併；`i2s_spdif_fifo` port 宣告格式修正。
+  `make -B test`/`build` 全綠，板上 jpop + bare `--clear-state` 序列通過。
 
 ## 驗證紀錄（2026-12-07）
 
