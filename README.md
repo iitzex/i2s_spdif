@@ -144,7 +144,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 | `spdif_debug.v` | 所有 observation 集中於此：spdif_out 解碼比對、interval monitor、channel packing（**12 channels**）；跨域欄位經 `cdc_snapshot`（source 端 snapshot + toggle） |
 | `cdc_snapshot.v` | 原子 multi-bit CDC：source 端 `if(din!=snap) snap<=din; toggle<=~toggle`，dst 端 2FF toggle 後取 snapshot；取代逐 bit 2FF |
 | `spdif_rx_probe.v` | 獨立 BMC 接收解碼器（spdif_out，debug/reference 用）；`spdif_pre`（Z/X/Y）已解出但未上 JTAG，保留供 probing |
-| `ecp5_jtagg_debug.v` / `ecp5_jtagg_ila.v` / `datapath_ila_bram.v` | ecp5-JTAGG：JTAGG ER1/ER2 debug port + BRAM ILA（512×32，trigger=underrun，burst 讀出），probe `CHANNELS=12` + ILA ch12–14 |
+| `ecp5_jtagg_debug.v` / `ecp5_jtagg_ila.v` / `datapath_ila_bram.v` | ecp5-JTAGG：JTAGG ER1/ER2 debug port + BRAM ILA（512×32，trigger=underrun，burst 讀出），probe `CHANNELS=12` + ILA ch12–14；JTAGG 輸出在 JTCK negedge bank 進 fabric（ER2 placement-immune） |
 | `jitter_mon.v` | spdif_out / b1 edge-interval 統計 |
 
 （舊 `sync_2ff.v` 已刪除：最後四個實例被 `cdc_snapshot` 取代。）
@@ -488,6 +488,20 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
   signed LUT peak（`2097088` = `32767 << 6`）與 977.4 Hz cascade 黃金值
   （jpop `-2.48 dB`、jpop×peaking `+2.59 dB`、peaking×peaking `+10.13 dB`）
   加入 `make test`，防止同一 bug 復發。
+- **ER2 / JTAGG 穩定性（commit `07bc0cb`）**：Lattice JTAGG 的
+  `JTDI/JUPDATE/JCE1/JCE2` 是 JTCK posedge 推出的暫存器輸出；fabric FF 若在
+  同一 posedge 取樣，就是只靠 clock skew 的 hold 路徑，而 nextpnr STA 不分析
+  JTAGG 輸出 clock，結果隨 P&R placement 變。MEASURE=1 build 曾讓 ER2 select
+  完全不 commit（`write_er2` readback `0x00`、所有通道讀回 ch0 / `A5000001`），
+  正常 build 卻正常。修法：`rtl/ecp5_jtagg_debug.v` 在 JTCK negedge bank
+  JTAGG 輸出（給半個 TCK 裕量），loader state 移到 `core_clk`、jtck 域只留
+  2-FF toggle shim（`c3d437e`），並以 `0x6B` unlock 防止 config bitstream
+  誤觸 loader（`deb6c13`）；JUPDATE level / stretched Update-DR 由 TB 鎖住。
+  證據：`make -B test` exit 0、lint 0、`ALL SIMS PASS`（ER1 讀不翻 toggle、
+  ER2 寫恰翻一次、stretched Update 仍恰翻一次）；MEASURE=1 flash 後
+  `write_er2 ok: True`、`read32(ch3)=0xC3580001`（非 ch0）、ch12
+  `Fs=44169.6 Hz bank=0`、ch13 sweep 可解碼，stage2/3 的 69-chunk load 也成功。
+  回滾：`git revert 07bc0cb`（會回到 placement-sensitive 版本，不建議）。
 
 ## 驗證紀錄（2026-12-07）
 
