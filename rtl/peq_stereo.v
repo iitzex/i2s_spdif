@@ -46,7 +46,16 @@ module peq_stereo #(
     parameter signed [23:0] B1 = 24'shFF6010,  // -40944 = round(-62991 * 0.65)
     parameter signed [23:0] B2 = 24'sh004D61,  //  19809 = round( 30475 * 0.65)
     parameter signed [23:0] A1 = 24'shFF09F1,  // -62991 (poles unchanged)
-    parameter signed [23:0] A2 = 24'sh007893   //  30867 (poles unchanged)
+    parameter signed [23:0] A2 = 24'sh007893,  //  30867 (poles unchanged)
+    // 48 kHz bank: same RBJ recipe at Fs=48000, same k=0.65 scaling
+    parameter signed [23:0] B0_48 = 24'sh00541E,  //  21534
+    parameter signed [23:0] B1_48 = 24'shFF5F6F,  // -41105
+    parameter signed [23:0] B2_48 = 24'sh004DD6,  //  19926
+    parameter signed [23:0] A1_48 = 24'shFF08F9,  // -63239
+    parameter signed [23:0] A2_48 = 24'sh007929,  //  31017
+    // transparent bypass band coefficients (band 1..N)
+    parameter signed [23:0] BP_B0   = 24'sh008000,  // 1.0
+    parameter signed [23:0] BP_ZERO = 24'sd0
 )(
     input  wire               clk,
     input  wire               reset_n,
@@ -57,31 +66,24 @@ module peq_stereo #(
     // set.  On a bank change ALL band state is cleared once (stale state
     // would ring at the old poles for thousands of samples).
     input  wire               bank = 1'b0,
-    // runtime coefficient loading (ER2 writes observed by ecp5_jtagg_ila);
-    // port defaults keep JTAG-less instantiations (tests) at the compiled
-    // coefficients
-    input  wire               jclk = 1'b0,
-    input  wire               er2_commit = 1'b0,
-    input  wire [6:0]         er2_wdata = 7'd0,
     input  wire signed [23:0] sample_in,
     output wire signed [23:0] sample_out,
     output wire               sample_ch_out, // channel of the word on sample_out
     output wire [3:0]         dbg_peq_clip,  // max saturation count across channels
     output wire               clip_ev,       // one-cycle pulse: either channel clipped
-    output wire [31:0]        dbg_coef       // TEMP debug: loader state
+    output wire               busy,          // peq_engine mid-update (loader handoff)
+    // runtime coefficients: defaults OUT (compiled constants for the loader
+    // in ecp5_jtagg_ila), active/clr IN (the committed image)
+    output wire [479:0]       coef_defaults,
+    // port default = the compiled image (JTAG-less instantiations/tests run
+    // the compiled EQ); group order: {bank1byp, bank1byp, bank0byp48, bank0byp, bank0eq}
+    input  wire [479:0]       coef_active = {
+        {BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0},
+        {A2_48, A1_48, B2_48, B1_48, B0_48},
+        {BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0},
+        {A2, A1, B2, B1, B0}},
+    input  wire               coef_clr = 1'b0
 );
-
-    // 48 kHz bank: same RBJ recipe at Fs=48000, same k=0.65 scaling.
-    // Headroom verified offline: k*sum|h| = 0.6455 < 1 (44.1k: 0.6450).
-    localparam signed [23:0] B0_48 = 24'sh00541E;  //  21534
-    localparam signed [23:0] B1_48 = 24'shFF5F6F;  // -41105
-    localparam signed [23:0] B2_48 = 24'sh004DD6;  //  19926
-    localparam signed [23:0] A1_48 = 24'shFF08F9;  // -63239
-    localparam signed [23:0] A2_48 = 24'sh007929;  //  31017
-
-    // transparent bypass band: b0 = 1.0 (Q8.15), everything else zero
-    localparam signed [23:0] BP_B0   = 24'sh008000;  // 1.0
-    localparam signed [23:0] BP_ZERO = 24'sd0;
 
     // One-sample state clear when the bank changes.
     reg bank_q;
@@ -93,36 +95,19 @@ module peq_stereo #(
     // Coefficient ROM for peq_engine, group index = bank*N_BANDS + band.
     // Group 0 = 44.1k EQ, group 1 = 44.1k bypass, group 2 = 48k EQ,
     // group 3 = 48k bypass.  Each group: {B0,B1,B2,A1,A2}, LSB group first.
-    wire [479:0] coef_defaults = {
+    assign coef_defaults = {
         /* group 3: 48k bypass  */ BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0,
         /* group 2: 48k EQ      */ A2_48,   A1_48,   B2_48,   B1_48,   B0_48,
         /* group 1: 44.1k bypass*/ BP_ZERO, BP_ZERO, BP_ZERO, BP_ZERO, BP_B0,
         /* group 0: 44.1k EQ    */ A2,      A1,      B2,      B1,      B0
     };
 
-    // runtime coefficient file: POR = the compiled constants above; ER2
-    // writes (0x6E data / 0x6F commit / 0x6D commit+clear) replace it
-    wire [479:0] coeffs;
-    wire         coef_clr;
-    wire         engine_busy;
+    // runtime coefficient file (loaded by peq_coef_load inside
+    // ecp5_jtagg_ila; POR = the compiled constants above)
+    wire [479:0] coeffs = coef_active;
     /* verilator lint_off UNUSEDSIGNAL */
     wire [7:0]   engine_dbg;   // peq_engine TEMP debug (unused here)
     /* verilator lint_on UNUSEDSIGNAL */
-    peq_coef_load #(
-        .N_BITS(480)
-    ) u_coef_load (
-        .jclk(jclk),
-        .er2_commit(er2_commit),
-        .er2_wdata(er2_wdata),
-        .clk(clk),
-        .reset_n(reset_n),
-        .engine_busy(engine_busy),
-        .sample_valid(sample_valid),
-        .defaults(coef_defaults),
-        .active(coeffs),
-        .clr_sticky(coef_clr),
-        .dbg(dbg_coef)
-    );
 
     peq_engine #(
         .N_BANDS(2),
@@ -133,7 +118,7 @@ module peq_stereo #(
         .sample_valid(sample_valid),
         .sample_ch(sample_ch),
         .state_clr(bank_chg | coef_clr),
-        .busy(engine_busy),
+        .busy(busy),
         .dbg(engine_dbg),
         .peq_bypass(peq_bypass),
         .bank(bank),

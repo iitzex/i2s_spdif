@@ -29,14 +29,8 @@ module i2s_spdif_fifo #(
     // (the PEQ's EF only covers its own 24-bit quantizer, not this one).
     parameter TPDF_DITHER = 1
 )(
-    // runtime PEQ coefficient loading (ER2 writes via the JTAGG debug);
-    // defaults keep JTAG-less instantiations at the compiled coefficients
     input  wire core_clk,
-    input  wire core_reset_n,
-    input  wire jclk = 1'b0,              // JTAGG TCK (coefficient loader)
-    input  wire er2_commit = 1'b0,        // ER2 write committed (pulse)
-    input  wire [6:0] er2_wdata = 7'd0,   // ER2 written payload
-    input  wire clk25,        // board 25 MHz reference (Fs detection)
+    input  wire core_reset_n,    input  wire clk25,        // board 25 MHz reference (Fs detection)
     input  wire bclk,
     input  wire lrck,
     input  wire i2s_data,
@@ -67,7 +61,14 @@ module i2s_spdif_fifo #(
     output wire ila_trigger,
     // one-cycle pulse per PEQ saturation event (ILA alt trigger source)
     output wire peq_clip_ev,
-    output wire [31:0] dbg_coef,
+    // runtime PEQ coefficients: busy OUT (engine handoff), defaults OUT
+    // (compiled constants), active/clr IN (the committed image)
+    output wire               busy,
+    output wire [479:0]       coef_defaults,
+    // default = all bands transparent bypass (b0=1.0): JTAG-less
+    // instantiations (tests) run unfiltered
+    input  wire [479:0]       coef_active = {4{120'h008000}},
+    input  wire               coef_clr = 1'b0,
     output wire led_n
 );
 
@@ -300,10 +301,10 @@ module i2s_spdif_fifo #(
         .sample_ch(fifo_rd_ch),
         .peq_bypass(peq_bypass || (PEQ_BYPASS != 0)),
         .bank(bank_sync),
-        .jclk(jclk),
-        .er2_commit(er2_commit),
-        .er2_wdata(er2_wdata),
-        .dbg_coef(dbg_coef),
+        .busy(busy),
+        .coef_defaults(coef_defaults),
+        .coef_active(coef_active),
+        .coef_clr(coef_clr),
         .sample_in(peq_sample_in),
         .sample_out(sample_peq_out),
         .sample_ch_out(sample_peq_ch),

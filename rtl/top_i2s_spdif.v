@@ -145,10 +145,10 @@ module top_i2s_spdif #(
         .ila_sample_data(ila_sample_data),
         .ila_trigger(ila_trigger),
         .peq_clip_ev(peq_clip_ev),
-        .jclk(jtck_dbg),
-        .er2_commit(er2_commit_dbg),
-        .er2_wdata(er2_wdata_dbg),
-        .dbg_coef(dbg_coef),
+        .busy(peq_busy),
+        .coef_defaults(peq_coef_defaults),
+        .coef_active(peq_coef_active),
+        .coef_clr(peq_coef_clr),
         .led_n(led_n)
     );
 
@@ -173,14 +173,16 @@ module top_i2s_spdif #(
                                    // reachable via JTAGG ER2 (7-bit index)
     wire [21:0] dbg_fs;            // clk25 domain: {detected, bank, period}
     wire [31:0] dbg_tone;          // core_clk: {2'b00, freq_idx, peak[23:0]}
+    // (dbg_tone is undriven in normal builds; ch13 carries the loader dbg)
     wire        ila_sample_valid;
     wire [31:0] ila_sample_data;
     wire        ila_trigger;
     wire        peq_clip_ev;
-    wire        jtck_dbg;
-    wire        er2_commit_dbg;
-    wire [6:0]  er2_wdata_dbg;
-    wire [31:0] dbg_coef;
+    wire        peq_busy;
+    wire [479:0] peq_coef_defaults;
+    wire [479:0] peq_coef_active;
+    wire        peq_coef_clr;
+    wire [31:0] peq_coef_dbg;
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
@@ -199,7 +201,7 @@ module top_i2s_spdif #(
         .dbg_fifo_min(dbg_fifo_min),
         .dbg_fifo_max(dbg_fifo_max),
         .dbg_fs(dbg_fs),
-        .dbg_tone(TEST_TONE ? dbg_tone : dbg_coef),  // TEMP: ch13 = sweep (MEASURE) or loader dbg
+        .dbg_tone(TEST_TONE ? dbg_tone : peq_coef_dbg),  // TEMP: ch13 = sweep (MEASURE) or loader dbg
         .probes(dbg_probes)
     );
 
@@ -225,9 +227,11 @@ module top_i2s_spdif #(
         .trig_alt(peq_clip_ev),
         .ila_triggered(),
         .ila_frozen(),
-        .jclk_o(jtck_dbg),
-        .er2_commit_o(er2_commit_dbg),
-        .er2_wdata_o(er2_wdata_dbg)
+        .engine_busy(peq_busy),
+        .coef_defaults(peq_coef_defaults),
+        .coef_active(peq_coef_active),
+        .coef_clr(peq_coef_clr),
+        .coef_dbg(peq_coef_dbg)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 

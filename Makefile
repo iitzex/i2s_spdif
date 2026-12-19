@@ -213,7 +213,7 @@ sim_jtag: $(BUILD)/$(JTAG_BIN) $(BUILD)/tb_ecp5_jtagg_ila
 $(BUILD)/$(JTAG_BIN): $(JTAG_TB) rtl/ecp5_jtagg_debug.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
-$(BUILD)/tb_ecp5_jtagg_ila: tb/tb_ecp5_jtagg_ila.v rtl/ecp5_jtagg_debug.v \
+$(BUILD)/tb_ecp5_jtagg_ila: tb/tb_ecp5_jtagg_ila.v rtl/ecp5_jtagg_debug.v rtl/peq_coef_load.v \
 		rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $^
 

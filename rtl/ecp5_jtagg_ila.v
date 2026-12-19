@@ -51,9 +51,17 @@ module ecp5_jtagg_ila #(
     // ER2 write observation for sibling loaders (PEQ coefficients): the
     // reserved-index decoding lives in each consumer (ILA control owns
     // 0x70-0x77; the PEQ loader owns 0x6D/0x6E/0x6F)
-    output wire        jclk_o,
-    output wire        er2_commit_o,
-    output wire [6:0]  er2_wdata_o
+    // runtime PEQ coefficient loader (P5.2): instantiated HERE so its
+    // jtck-clocked FFs sit next to the JTAGG primitive -- the same jtck
+    // region as the proven-working debug/ILA FFs.  When the loader lived
+    // in peq_stereo (far away), the ER2 channel-select writes stopped
+    // committing (2026-12-19; suspected JTAGG-output hold/skew not covered
+    // by nextpnr's timing analysis).
+    input  wire        engine_busy,          // peq_engine mid-update
+    input  wire [479:0] coef_defaults,       // compiled-in coefficients
+    output wire [479:0] coef_active,         // coefficients for peq_engine
+    output wire        coef_clr,             // state clear request (sticky)
+    output wire [31:0] coef_dbg              // loader state (ch13 in normal builds)
 );
 
     localparam [7:0] CH_STATUS  = CHANNELS[7:0];
@@ -224,9 +232,30 @@ module ecp5_jtagg_ila #(
         .er2_commit(er2_commit),
         .er2_wdata(er2_wdata)
     );
-    assign jclk_o       = jtck;
-    assign er2_commit_o = er2_commit;
-    assign er2_wdata_o  = er2_wdata;
+    // ---- runtime PEQ coefficient loader (P5.2) -----------------------------
+    // jtck-domain shift/decode + core-domain atomic copy; see
+    // rtl/peq_coef_load.v for the ER2 protocol.  Instantiated HERE so the
+    // jtck-clocked FFs sit next to the JTAGG primitive (2026-12-19: when it
+    // lived in peq_stereo, far from the JTAGG, the ER2 channel-select
+    // writes stopped committing).
+    /* verilator lint_off PINCONNECTEMPTY */
+    peq_coef_load #(
+        .N_BITS(480)
+    ) u_coef_load (
+        .jclk(jtck),
+        .er2_commit(er2_commit),
+        .er2_wdata(er2_wdata),
+        .clk(clk),
+        .reset_n(reset_n),
+        .engine_busy(engine_busy),
+        .sample_valid(sample_valid),
+        .defaults(coef_defaults),
+        .active(coef_active),
+        .clr_sticky(coef_clr),
+        .dbg(coef_dbg)
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
+
 
     always @(posedge jtck) begin
         if (data_capture) begin
