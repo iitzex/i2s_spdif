@@ -500,6 +500,21 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
 
 ## 驗證紀錄（2026-12-20）
 
+- **RTL line coverage 100%**：`make coverage`（verilator
+  `--binary --coverage-line` 編譯+執行全部 sim TB → merge → annotate →
+  per-module 報表；未覆蓋即 exit 1）。18 個 RTL 模組 581/581 覆蓋點全綠。
+  本輪補的測試：`tb_fifo_read_ctrl` BYPASS=1 變體（sticky/rebuffer）、
+  `tb_spdif_tx` gain>256 out_clip + underrun elastic-repeat、
+  `tb_audio_passthrough` rx-probe parity-error 注入（force `dec_sf` bit 0；
+  BMC din 層級 corruption 翻轉兩個解碼位元、parity 自守，須在模型層注入）
+  與 PEQ clip 注入（force 高增益係數 + 滿刻度輸入）、`tb_ecp5_jtagg_ila`
+  mid-stream channel switch、`tb_spdif_debug` clk25 接線 + lock-loss 注入
+  （`spdif_unlock` 計數）。
+  Waiver（`coverage_off` + 註解，3 處）：`spdif_rx_probe` 的 BMC 邊界違例
+  lock-clear、`ecp5_jtagg_ila` 的 host over-shift stream_on 清除、
+  `peq_engine` 的防禦性 default state trap。
+
+
 - **RTL line coverage 100%**（verilator `--coverage-line`，17 個 RTL 模組
   532/532 覆蓋點）：補齊的測試——`tb_fifo_read_ctrl` 加 BYPASS=1 變體
   （sticky/rebuffer 兩個 generate 分支）、`tb_spdif_tx` 加 gain>256 的

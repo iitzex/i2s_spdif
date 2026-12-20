@@ -32,6 +32,8 @@ module tb_spdif_debug;
         .dbg_out_clip(), .dbg_packed_sample(tx_packed)
     );
 
+    reg clk25 = 1'b0;
+    always #20 clk25 = ~clk25;         // 25 MHz reference (the por25 counter)
     reg inject = 1'b0;
     wire [15:0] packed_to_dut = inject ? 16'h5678 : tx_packed;
 
@@ -44,6 +46,7 @@ module tb_spdif_debug;
     wire [12*32-1:0] probes;
     spdif_debug dut (
         .mclk(mclk), .reset_e2_n(reset_e2_n),
+        .clk25(clk25),
         .sig_spdif(spdif_out), .sig_b1(b1),
         .core_clk(core_clk),
         .dbg_packed_sample(packed_to_dut),
@@ -95,6 +98,38 @@ module tb_spdif_debug;
         wait (spdif_got >= 40);
         #1;
         check(dut.u_rx_spdif.lock, "spdif decoder did not lock");
+        // ---- lock-loss injection: flip a frame's decoded bit 0 -----------
+        // (the frame parity then fails -> good_cnt resets -> the lock drops
+        // -> spdif_unlock counts; model-level injection: BMC-level din
+        // corruption flips TWO decoded bits per run, so the parity holds)
+        begin
+            integer wi;
+            force dut.u_rx_spdif.dec_sf = {dut.u_rx_spdif.dec_sf[27:1],
+                                           ~dut.u_rx_spdif.dec_sf[0]};
+            wait (dut.u_rx_spdif.dec_half == 7'd63);
+            repeat (8) @(posedge mclk);
+            release dut.u_rx_spdif.dec_sf;
+            // the lock drops after good_cnt < 8 (8 more corrupted frames)
+            repeat (1400) @(posedge mclk);
+            if (dut.u_rx_spdif.lock) begin
+                $display("FAIL rx lock did not drop after sustained corruption");
+                errors = errors + 1;
+            end else
+                $display("ok    rx lock dropped (sustained parity errors)");
+            if (dut.spdif_unlock == 8'd0) begin
+                $display("FAIL spdif_unlock did not count the lock loss");
+                errors = errors + 1;
+            end else
+                $display("ok    spdif_unlock=%0d after the lock loss",
+                         dut.spdif_unlock);
+            // the clean stream re-locks
+            repeat (4000) @(posedge mclk);
+            if (!dut.u_rx_spdif.lock) begin
+                $display("FAIL rx did not re-lock after the corruption release");
+                errors = errors + 1;
+            end else
+                $display("ok    rx re-locked after the corruption release");
+        end
         check(dut.spdif_mismatch == 8'd0, "mismatch on matching payload");
         mismatch_before = dut.spdif_mismatch;
 
