@@ -228,6 +228,11 @@ sim_jtag: $(BUILD)/$(JTAG_BIN) $(BUILD)/tb_ecp5_jtagg_ila $(BUILD)/tb_ecp5_jtagg
 		-o $(BUILD)/tb_jtagg_ila_rand_deep \
 		tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
 	$(VVP) $(BUILD)/tb_jtagg_ila_rand_deep +SEED=512512 +ROUNDS=2
+	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=64 -DCFG_POST=1 -DCFG_PRE=0 \
+		-DCFG_CHANNELS=2 -o $(BUILD)/tb_jtagg_ila_rand_pre0 \
+		tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
+	$(VVP) $(BUILD)/tb_jtagg_ila_rand_pre0 +SEED=7919 +ROUNDS=12
+	$(VVP) $(BUILD)/tb_jtagg_ila_rand_pre0 +SEED=31337 +ROUNDS=12
 	$(IVERILOG) $(IVFLAGS) -DCFG_DEPTH=512 -DCFG_POST=128 -DCFG_PRE=128 \
 		-DCFG_CHANNELS=14 -o $(BUILD)/tb_jtagg_ila_rand_board \
 		tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v

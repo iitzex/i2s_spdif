@@ -155,11 +155,16 @@ module ecp5_jtagg_ila #(
 
 
     reg trig_sel_r;
+    // pre_fill as it will be after this clk edge: arm resets it, so the
+    // full-source trigger must not assert on the PRE-arm value -- a stale
+    // one-clk level here instantly accepted a spurious 1-word capture with
+    // PRE_MIN=0 (the datapath gate pre_count >= PRE_MIN cannot block it).
+    wire [11:0] pre_fill_eff = ila_arm ? 12'd0 : pre_fill;
     always @(posedge clk) begin
         case (ctl_src_sync)
             SRC_PEQ_CLIP:  trig_sel_r <= trig_alt;
             SRC_IMMEDIATE: trig_sel_r <= 1'b1;
-            SRC_FULL:      trig_sel_r <= (pre_fill >= PRE_FILL_T[11:0]);
+            SRC_FULL:      trig_sel_r <= (pre_fill_eff >= PRE_FILL_T[11:0]);
             default:       trig_sel_r <= trigger;   // 0 = underrun (default)
         endcase
     end

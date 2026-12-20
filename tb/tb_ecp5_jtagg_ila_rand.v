@@ -96,13 +96,40 @@ module tb_ecp5_jtagg_ila_rand;
     reg        do_decoy;
     integer    ch;
 
+    // Per-capture snapshots: the auto re-arm (mid-readout) fires an arm that
+    // resets the recording for the NEXT capture, so the checks must use the
+    // values snapshotted when the capture under test FROZE, not the live
+    // accept_n/n_stored (which the re-arm's reset has already clobbered by
+    // the time the checks run -- found at PRE_MIN=0/POST=1/DEPTH=64).
+    reg frozen_q = 1'b0;
+    reg snap_sel = 1'b0;
+    integer capA_accept, capB_accept;
+
     always @(posedge clk) begin
         if (reset_n) begin
+            // The RTL capture window starts at the ARM (wr_ptr/pre_count
+            // reset there), so the model must reset its recording at the
+            // arm too -- NOT at do_capture.  With PRE_MIN=0 a level-type
+            // trigger (immediate) or a stale trigger level can accept
+            // before do_capture's first push; resetting here keeps the
+            // model aligned with the hardware window.
+            if (dut.u_ila.arm) begin
+                n_stored = 0;
+                accept_n = -1;
+            end
             if (dut.u_ila.trig_accept)
                 accept_n = n_stored;
             if (dut.u_ila.wr_en) begin
                 stream[n_stored] = sample_data;
                 n_stored = n_stored + 1;
+            end
+            frozen_q <= dut.u_ila.frozen;
+            if (dut.u_ila.frozen && !frozen_q) begin
+                // two freezes per round: capture #1 then capture #2 (auto
+                // re-arm); alternate the snapshot slot accordingly
+                if (!snap_sel) capA_accept = accept_n;
+                else           capB_accept = accept_n;
+                snap_sel = ~snap_sel;
             end
         end
     end
@@ -227,8 +254,8 @@ module tb_ecp5_jtagg_ila_rand;
     task do_capture;
         integer n_pre, n, i;
         begin
-            n_stored = 0;
-            accept_n = -1;
+            // counters are reset by the monitor at the ARM (the RTL window
+            // boundary); do_capture only drives samples
             case (cur_src)
                 3'd0, 3'd1: begin
                     rnd = $random(seed);
@@ -289,7 +316,7 @@ module tb_ecp5_jtagg_ila_rand;
             pre_len = (accept_n > (DEPTH - POST_LEN)) ?
                       (DEPTH - POST_LEN) : accept_n;
             cap_len = pre_len + POST_LEN;
-            base = accept_n - pre_len;
+            base = capA_accept - pre_len;
 
             // ---- JTAG checks + burst readout -----------------------------
             rnd = $random(seed);
@@ -331,10 +358,10 @@ module tb_ecp5_jtagg_ila_rand;
             // ---- capture #2: burst completion auto re-armed the ILA ------
             wait_rearmed;
             do_capture;
-            pre_len2 = (accept_n > (DEPTH - POST_LEN)) ?
-                       (DEPTH - POST_LEN) : accept_n;
+            pre_len2 = (capB_accept > (DEPTH - POST_LEN)) ?
+                       (DEPTH - POST_LEN) : capB_accept;
             cap_len2 = pre_len2 + POST_LEN;
-            base2 = accept_n - pre_len2;
+            base2 = capB_accept - pre_len2;
 
             select_ch(CH_STATUS);
             dr_read32(v32);
