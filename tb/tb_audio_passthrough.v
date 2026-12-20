@@ -29,7 +29,7 @@
 
 module tb_audio_passthrough;
 
-    localparam WIDTH       = 16;
+    localparam WIDTH       = 24;
     localparam FIFO_ADDR_W = 11;
     // small prefill keeps sim time short; the waterline behaviour itself is
     // covered by tb_i2s_spdif_fifo / tb_fifo_read_ctrl.
@@ -37,8 +37,8 @@ module tb_audio_passthrough;
 
     // Left and right carry distinct amplitudes so a channel swap cannot
     // masquerade as healthy data.
-    localparam signed [15:0] L_POS = 16'sd8000,  L_NEG = -16'sd8000;
-    localparam signed [15:0] R_POS = 16'sd4000,  R_NEG = -16'sd4000;
+    localparam signed [23:0] L_POS = 24'sd2048000, L_NEG = -24'sd2048000;
+    localparam signed [23:0] R_POS = 24'sd1024000, R_NEG = -24'sd1024000;
 
     reg core_clk = 1'b0;
     reg reset_n  = 1'b0;
@@ -154,7 +154,7 @@ module tb_audio_passthrough;
     // ---- I2S word driver (standard I2S, MSB 1 bclk after LRCK edge) --------
     task send_word;
         input       ch;
-        input [15:0] pat;
+        input [WIDTH-1:0] pat;
         integer bit_idx, pad_idx;
         begin
             @(negedge bclk);

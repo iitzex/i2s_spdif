@@ -20,7 +20,7 @@
 
 module tb_i2s_spdif_fifo;
 
-    localparam WIDTH = 16;
+    localparam WIDTH = 24;
     localparam FIFO_ADDR_W = 11;
     localparam FIFO_PREFILL_WORDS = 1 << (FIFO_ADDR_W - 1);
     localparam FIFO_UNDERFILL_WORDS = 1;
@@ -285,12 +285,12 @@ module tb_i2s_spdif_fifo;
         repeat (4) @(posedge bclk);
 
         // dummy slot to establish prev_lrck
-        send_slot(1'b1, 16'h0000);
+        send_slot(1'b1, 24'h000000);
 
         // Fill to the 2048-entry FIFO midpoint before starting transmission.
         for (i = 0; i < (FIFO_PREFILL_WORDS/2 + 8); i = i + 1) begin
-            send_slot(1'b0, 16'h2000);   // left-only nonzero
-            send_slot(1'b1, 16'h0000);   // right silent
+            send_slot(1'b0, 24'h200000);   // left-only nonzero
+            send_slot(1'b1, 24'h000000);   // right silent
         end
         if (dut.u_activity_led.led_level < 8'd16) begin
             $display("ERROR U16 activity level did not follow I2S input: %0d",
@@ -301,8 +301,8 @@ module tb_i2s_spdif_fifo;
         order_check = 1'b1;
 
         for (i = 0; i < 200; i = i + 1) begin
-            send_slot(1'b0, 16'h2000);   // left-only nonzero
-            send_slot(1'b1, 16'h0000);   // right silent
+            send_slot(1'b0, 24'h200000);   // left-only nonzero
+            send_slot(1'b1, 24'h000000);   // right silent
             if (i == 99)
                 check_fifo_health();
         end
@@ -334,8 +334,8 @@ module tb_i2s_spdif_fifo;
         // Refill to below midpoint; playback must remain disarmed.
         bclk_enable = 1'b1;
         for (i = 0; i < (FIFO_PREFILL_WORDS/2 - 4); i = i + 1) begin
-            send_slot(1'b0, 16'h2000);
-            send_slot(1'b1, 16'h0000);
+            send_slot(1'b0, 24'h200000);
+            send_slot(1'b1, 24'h000000);
         end
         #1;
         if (dut.u_read_ctrl.prefilled || dut.fifo_ready ||
@@ -347,8 +347,8 @@ module tb_i2s_spdif_fifo;
 
         // Cross midpoint and allow a few subframes to consume from the FIFO.
         for (i = 0; i < 12; i = i + 1) begin
-            send_slot(1'b0, 16'h2000);
-            send_slot(1'b1, 16'h0000);
+            send_slot(1'b0, 24'h200000);
+            send_slot(1'b1, 24'h000000);
         end
         check_fifo_recovered();
 

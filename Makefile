@@ -284,7 +284,20 @@ lint:
 	verilator --lint-only -Wall -DSIM -Wfuture-PROCASSINIT --Wno-fatal --top-module $(TOP) $(LINT_SRC) || true
 	@verilator --lint-only -Wall -DSIM -Wfuture-PROCASSINIT --Wno-fatal --top-module $(TOP) $(LINT_SRC) 2>&1 | grep -c '%Warning' | xargs -I{} echo "lint warnings: {}"
 
-test: lint sim sim_ila sim_peq sim_coef sim_clkmon sim_jitter sim_fs sim_dds sim_dither test_host check-vendor
+test: lint sim sim_ila sim_peq sim_coef sim_clkmon sim_jitter sim_fs sim_dds sim_dither sim_bitwidth test_host check-vendor
+
+# ---- 24-bit capture bit-width verification (AUDIO_WIDTH=24) ----------------
+BITWIDTH_TB  = tb/tb_bit_width.v
+BITWIDTH_BIN = tb_bit_width
+
+sim_bitwidth: $(BUILD)/$(BITWIDTH_BIN)
+	$(VVP) $(BUILD)/$(BITWIDTH_BIN)
+
+$(BUILD)/$(BITWIDTH_BIN): $(BITWIDTH_TB) rtl/i2s_rx.v rtl/fifo_async.v \
+	rtl/fs_detect.v rtl/i2s_input_mon.v rtl/fifo_read_ctrl.v \
+	rtl/peq_engine.v rtl/peq_stereo.v rtl/peq_coef_load.v rtl/spdif_tx.v \
+	rtl/i2s_activity_led.v rtl/i2s_spdif_fifo.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
 
 # ---- host-side model goldens (no JTAG / bitstream needed) ------------------
 # Catches the unsigned-DDS-LUT bug that silently added a constant -6 dB

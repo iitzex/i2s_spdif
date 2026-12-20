@@ -102,7 +102,7 @@ module top_i2s_spdif #(
     wire [FIFO_ADDR_W:0] dbg_fifo_max;
 
     i2s_spdif_fifo #(
-        .AUDIO_WIDTH(16),   // external I2S source is 16-bit
+        .AUDIO_WIDTH(24),   // external I2S source is 24-bit in a 32-BCLK slot
         .I2S_DELAY(1),      // standard I2S: MSB one BCLK after LRCK edge
         .FIFO_ADDR_W(FIFO_ADDR_W),   // 2048-sample async FIFO
         .VOLUME_GAIN_Q8(240), // 240/256=0.9375; zero-clip bound: 0.65*1.527*0.9375=0.930
