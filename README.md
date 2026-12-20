@@ -125,7 +125,7 @@ spdif_debug（snapshot-CDC 到 mclk）→ ecp5_jtagg_ila（ecp5-JTAGG，JTAGG
 
 | 檔案 | 用途 |
 | --- | --- |
-| `spdif_tx.v` | 唯一的 BMC encoder；板級使用 `AUDIO_WIDTH=16`、`CHANNEL_FROM_SAMPLE=1`，preamble/C-bit channel 依據 sample 的 `sample_ch`。輸出 `underrun`（subframe 開始但無新樣本）。16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
+| `spdif_tx.v` | 唯一的 BMC encoder；板級輸入 capture 為 `AUDIO_WIDTH=24`、`CHANNEL_FROM_SAMPLE=1`，preamble/C-bit channel 依據 sample 的 `sample_ch`。輸出 `underrun`（subframe 開始但無新樣本）。16-bit gain 在 `start_tx` 鎖存 sample 以切開 BRAM→gain 組合路徑 |
 | `i2s_rx.v` | BCLK 取樣；輸出 `wr_data` + `wr_channel`（0=left, 1=right） |
 | `fifo_async.v` | async BRAM FIFO；板級 **WIDTH=17（16-bit sample + channel bit）**、2048 深；讀端輸出 `rd_level` 佔用量（Gray→binary 同步寫指標） |
 | `i2s_spdif_fifo.v` | 板級音訊路徑接線：`i2s_rx` → `fifo_async` → `peq_stereo` → `spdif_tx`，加上跨域統計、prefill、telemetry；不含演算法 |
@@ -654,8 +654,10 @@ bypass `0.00`、jpop `0.01`、stage2 `0.02`、stage3 `0.03` dB，全部 PASS。
 - PEQ 支援 44.1/48 kHz 兩組係數 bank（fs_detect 自動選擇，ch12 可觀察；
   P3-1 已完成）。其他取樣率（88.2/96k）需 clock divider 與新 bank。
 - PEQ 內部全程 24-bit（P3-2B 完成：24-bit capture → 24-bit PEQ → 24→16
-  截斷 + TPDF dither → 16-bit S/PDIF）。board 維持 `AUDIO_WIDTH=16` 輸入，
-  24-bit 需真 24-bit 來源。
+  截斷 + TPDF dither → 16-bit S/PDIF）。board capture 為
+  `AUDIO_WIDTH=24`（2026-12-20：來源是 24-bit-in-32-slot，舊 16-bit capture
+  丟掉真實低 8 bits）；TPDF dither 截到真實 LSB，不再是 no-op。bit-width
+  由 `tb_bit_width`（`make sim_bitwidth`）以嚴格 +1 計數器驗證。
 - runtime 係數載入的係數斷電即失（POR = 編譯預設）；preset 存/載見
   [Runtime EQ 調校](#runtime-eq-調校)。
 - PEQ band 2+ 目前為 transparent bypass（b0=1.0）；填入真係數即啟用
