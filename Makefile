@@ -506,16 +506,11 @@ clean:
 # not fail on them -- but any diff OUTSIDE this list is drift and fails.
 VENDOR_SRC ?= ../ecp5-JTAGG
 VENDOR_FILES = rtl/ecp5_jtagg_debug.v rtl/ecp5_jtagg_ila.v \
-	rtl/datapath_ila_bram.v tb/tb_ecp5_jtagg_debug.v tb/tb_ecp5_jtagg_ila.v \
+	rtl/datapath_ila_bram.v tb/tb_ecp5_jtagg_debug.v tb/tb_ecp5_jtagg_ila.v tb/tb_ecp5_jtagg_ila_rand.v \
 	tb/tb_ecp5_jtagg_ila_rand.v \
 	tb/tb_datapath_ila_bram.v tb/tb_datapath_ila_bram_guard.v \
 	tb/tb_datapath_ila_bram_params.v tb/tb_datapath_ila_bram_rand.v \
 	tb/jtag_tap_model.vh host/dirtyjtag.py host/jtag_common.py host/ila_read.py
-# rtl/ecp5_jtagg_ila.v: i2s_spdif instantiates peq_coef_load INSIDE the ILA
-# wrapper so the loader's jtck-side state sits next to the JTAGG primitive
-# (ER2 commit reliability); upstream stays loader-free.  The generic
-# software-selectable trigger source IS upstreamed.
-VENDOR_LOCAL = rtl/ecp5_jtagg_ila.v
 
 .PHONY: check-vendor
 check-vendor:

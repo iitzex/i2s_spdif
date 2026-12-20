@@ -44,25 +44,16 @@ module ecp5_jtagg_ila #(
     input  wire        capture_en,
     input  wire        sample_valid,
     input  wire [31:0] sample_data,
-    input  wire        trigger,     // trigger source 0 (default: underrun)
-    input  wire        trig_alt,    // trigger source 1 (e.g. PEQ clip event)
+    input  wire        trigger,     // trigger source 0 (default)
+    input  wire        trig_alt,    // trigger source 1 (application-provided)
     output wire        ila_triggered,
     output wire        ila_frozen,
-    // ER2 write observation for sibling loaders (PEQ coefficients): the
-    // reserved-index decoding lives in each consumer (ILA control owns
-    // 0x70-0x77; the PEQ loader owns 0x6B/0x6D/0x6E/0x6F)
-    // runtime PEQ coefficient loader (P5.2): instantiated HERE so it shares
-    // the jtck toggle shim next to the JTAGG.  (History: when the loader
-    // held ~500 jtck-clocked FFs and lived in peq_stereo, the ER2
-    // channel-select writes stopped committing; the 2026-12-19 redesign
-    // moved ALL loader state to core_clk, so the placement argument is
-    // obsolete -- the loader stays here now only because the shim outputs
-    // it needs are not exported by the upstream ILA.)
-    input  wire        engine_busy,          // peq_engine mid-update
-    input  wire [479:0] coef_defaults,       // compiled-in coefficients
-    output wire [479:0] coef_active,         // coefficients for peq_engine
-    output wire        coef_clr,             // state clear request (sticky)
-    output wire [31:0] coef_dbg              // loader state (ch13 in normal builds)
+    // ER2 write observation for sibling loaders (reserved-index decoding
+    // lives in each consumer; the ILA owns 0x70-0x77).  er2_wr_toggle_o
+    // flips exactly once per committed ER2 write; er2_wdata_o is the
+    // latched 7-bit payload (stable across the toggle).
+    output wire        er2_wr_toggle_o,
+    output wire [6:0]  er2_wdata_o
 );
 
     localparam [7:0] CH_STATUS  = CHANNELS[7:0];
@@ -83,14 +74,15 @@ module ecp5_jtagg_ila #(
     //   bit[2:0] = trigger source select
     // The channel register also receives the value (clamped read -> ch0),
     // and auto-rotate is left, exactly like any other channel select write.
-    // Current source map (top_i2s_spdif):
-    //   0 = underrun (spdif_tx elastic-repeat event)
-    //   1 = PEQ clip event
-    //   2 = immediate (trigger constant 1: fires at PRE_MIN, window 256)
-    //   3 = full (wrapper counts samples since arm; fires at DEPTH-POST_LEN,
+    // Source map (named after the first application; meanings are
+    // application-defined):
+    //   0 = external trigger input (default)
+    //   1 = trig_alt input (e.g. a clip/error event)
+    //   2 = immediate (trigger constant 1: fires at PRE_MIN, window PRE_MIN+POST_LEN)
+    //   3 = full (count samples since arm; fires at DEPTH-POST_LEN,
     //       giving the maximum window, capture_len = DEPTH)
     // The selected source is readable in ILA_STATUS2 bits[2:0].
-    localparam [2:0] SRC_PEQ_CLIP  = 3'd1;  // 0 = underrun (default, no param)
+    localparam [2:0] SRC_PEQ_CLIP  = 3'd1;  // 0 = default trigger (no param)
     localparam [2:0] SRC_IMMEDIATE = 3'd2;
     localparam [2:0] SRC_FULL      = 3'd3;
 
@@ -153,7 +145,6 @@ module ecp5_jtagg_ila #(
             pre_fill <= pre_fill + 12'd1;
     end
 
-
     reg trig_sel_r;
     // pre_fill as it will be after this clk edge: arm resets it, so the
     // full-source trigger must not assert on the PRE-arm value -- a stale
@@ -165,7 +156,7 @@ module ecp5_jtagg_ila #(
             SRC_PEQ_CLIP:  trig_sel_r <= trig_alt;
             SRC_IMMEDIATE: trig_sel_r <= 1'b1;
             SRC_FULL:      trig_sel_r <= (pre_fill_eff >= PRE_FILL_T[11:0]);
-            default:       trig_sel_r <= trigger;   // 0 = underrun (default)
+            default:       trig_sel_r <= trigger;   // 0 = default trigger
         endcase
     end
 
@@ -237,6 +228,9 @@ module ecp5_jtagg_ila #(
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
+    // er2_wr_toggle_o / er2_wdata_o export the ER2 write handoff for
+    // sibling loaders (see the ports above).
+    /* verilator lint_off PINMISSING */
     ecp5_jtagg_debug #(.CHANNELS(CHANNELS + 3),
                        .AUTO_CHANNELS(CHANNELS)) u_debug (
         .probes({status2_word, ila_rd_data, status_word, probes}),
@@ -250,30 +244,9 @@ module ecp5_jtagg_ila #(
         .er2_wdata(er2_wdata),
         .er2_wr_toggle(er2_wr_toggle)
     );
-    // ---- runtime PEQ coefficient loader (P5.2) -----------------------------
-    // ALL state lives in the core_clk domain; the jtck side is only the
-    // toggle shim in ecp5_jtagg_debug.  See peq_coef_load.v for the ER2
-    // protocol and the crossing contract.  (History: when the loader held
-    // ~500 jtck-clocked FFs it had to sit next to the JTAGG or the ER2
-    // channel selects stopped committing -- the 2026-12-19 redesign moved
-    // the state to core_clk so placement no longer matters.)
-    /* verilator lint_off PINCONNECTEMPTY */
-    peq_coef_load #(
-        .N_BITS(480)
-    ) u_coef_load (
-        .wr_toggle(er2_wr_toggle),
-        .wr_data(er2_wdata),
-        .clk(clk),
-        .reset_n(reset_n),
-        .engine_busy(engine_busy),
-        .sample_valid(sample_valid),
-        .defaults(coef_defaults),
-        .active(coef_active),
-        .clr_sticky(coef_clr),
-        .dbg(coef_dbg)
-    );
-    /* verilator lint_on PINCONNECTEMPTY */
-
+    assign er2_wr_toggle_o = er2_wr_toggle;
+    assign er2_wdata_o     = er2_wdata;
+    /* verilator lint_on PINMISSING */
 
     always @(posedge jtck) begin
         if (data_capture) begin

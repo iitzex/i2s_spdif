@@ -42,8 +42,8 @@ cdc|tb_cdc_snapshot|tb/tb_cdc_snapshot.v rtl/cdc_snapshot.v
 activity|tb_i2s_activity_led|tb/tb_i2s_activity_led.v rtl/i2s_activity_led.v
 jitter|tb_jitter_mon|tb/tb_jitter_mon.v rtl/jitter_mon.v
 jtagg_debug|tb_ecp5_jtagg_debug|tb/tb_ecp5_jtagg_debug.v rtl/ecp5_jtagg_debug.v
-jtagg_ila|tb_ecp5_jtagg_ila|tb/tb_ecp5_jtagg_ila.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
-jtagg_rand|tb_ecp5_jtagg_ila_rand|tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v rtl/peq_coef_load.v
+jtagg_ila|tb_ecp5_jtagg_ila|tb/tb_ecp5_jtagg_ila.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v
+jtagg_rand|tb_ecp5_jtagg_ila_rand|tb/tb_ecp5_jtagg_ila_rand.v rtl/ecp5_jtagg_debug.v rtl/datapath_ila_bram.v rtl/ecp5_jtagg_ila.v
 ila_bram|tb_datapath_ila_bram|tb/tb_datapath_ila_bram.v rtl/datapath_ila_bram.v
 ila_params|tb_datapath_ila_bram_params|tb/tb_datapath_ila_bram_params.v rtl/datapath_ila_bram.v
 ila_rand|tb_datapath_ila_bram_rand|tb/tb_datapath_ila_bram_rand.v rtl/datapath_ila_bram.v

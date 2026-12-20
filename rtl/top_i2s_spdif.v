@@ -183,6 +183,8 @@ module top_i2s_spdif #(
     wire [479:0] peq_coef_active;
     wire        peq_coef_clr;
     wire [31:0] peq_coef_dbg;
+    wire        peq_wr_toggle;   // ER2 handoff from the ILA (jtck shim)
+    wire [6:0]  peq_wr_data;
 
     spdif_debug u_spdif_debug (
         .mclk(MCLK),
@@ -227,11 +229,30 @@ module top_i2s_spdif #(
         .trig_alt(peq_clip_ev),
         .ila_triggered(),
         .ila_frozen(),
+        .er2_wr_toggle_o(peq_wr_toggle),
+        .er2_wdata_o(peq_wr_data)
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
+
+    // ---- runtime PEQ coefficient loader (P5.2) -----------------------------
+    // ALL state lives in the core_clk domain; the jtck side is only the
+    // toggle shim inside ecp5_jtagg_debug.  The loader sits at the top
+    // level (placement-independent since the 2026-12-19 core_clk redesign)
+    // and consumes the ER2 handoff exported by the ILA wrapper.
+    /* verilator lint_off PINCONNECTEMPTY */
+    peq_coef_load #(
+        .N_BITS(480)
+    ) u_peq_coef_load (
+        .wr_toggle(peq_wr_toggle),
+        .wr_data(peq_wr_data),
+        .clk(core_clk),
+        .reset_n(reset_n),
         .engine_busy(peq_busy),
-        .coef_defaults(peq_coef_defaults),
-        .coef_active(peq_coef_active),
-        .coef_clr(peq_coef_clr),
-        .coef_dbg(peq_coef_dbg)
+        .sample_valid(ila_sample_valid),
+        .defaults(peq_coef_defaults),
+        .active(peq_coef_active),
+        .clr_sticky(peq_coef_clr),
+        .dbg(peq_coef_dbg)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
