@@ -514,20 +514,6 @@ make -B replay REPLAY_ARGS='+vectors=/path/audio.hex +trigger=error +post=4'
   lock-clear、`ecp5_jtagg_ila` 的 host over-shift stream_on 清除、
   `peq_engine` 的防禦性 default state trap。
 
-
-- **RTL line coverage 100%**（verilator `--coverage-line`，17 個 RTL 模組
-  532/532 覆蓋點）：補齊的測試——`tb_fifo_read_ctrl` 加 BYPASS=1 變體
-  （sticky/rebuffer 兩個 generate 分支）、`tb_spdif_tx` 加 gain>256 的
-  out_clip 計數與 underrun elastic-repeat 檢查、`tb_audio_passthrough`
-  加 rx-probe parity-error 注入（force `dec_sf` bit 0；BMC din 層級的
-  corruption 會翻轉兩個解碼位元、parity 自守，故須在模型層注入）與
-  PEQ clip 注入（force 高增益係數 + 滿刻度輸入 → `peq_clip_cnt` 計數）、
-  `tb_ecp5_jtagg_ila` 加 mid-stream channel switch（stream_on 清除）。
-  Waiver（`coverage_off` + 註解）：`spdif_rx_probe` 的 BMC 邊界違例
-  lock-clear（TB 無法乾淨注入）與 `ecp5_jtagg_ila` 的 host over-shift
-  stream_on 清除（burst 檢查在最後一個 bit 退出 Shift-DR）。
-  Harness：verilator `--binary --coverage-line` 跑全部 sim TB →
-  `verilator_coverage` merge + annotate（scratch 流程，未入 repo）。
 - **24-bit capture**：`AUDIO_WIDTH=24`（來源 24-bit-in-32-slot，舊 16-bit
   capture 丟掉真實低 8 bits）；TPDF dither 截到真實 LSB；`tb_bit_width`
   以嚴格 +1 計數器驗證全鏈路 bit width。FIFO 加寬為 4× DP16KD。
