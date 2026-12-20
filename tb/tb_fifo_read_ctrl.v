@@ -61,6 +61,7 @@ module tb_fifo_read_ctrl;
     );
 
     integer errors = 0;
+    integer bypass_prefilled_err = 0;
     integer i;
     integer exp;
 
@@ -74,6 +75,25 @@ module tb_fifo_read_ctrl;
             end
         end
     endtask
+
+    // ---- BYPASS=1 variant: prefill is sticky-high, no gating ---------------
+    wire bypass_ready;
+    fifo_read_ctrl #(
+        .ADDR_W(10),
+        .PREFILL_WORDS(8),
+        .UNDERFILL_WORDS(4)
+    ) dut_bypass (
+        .clk(clk),
+        .reset_n(reset_n),
+        .rd_valid(rd_valid),
+        .tx_underrun(),
+        .rd_level(rd_level),
+        .ready(bypass_ready),
+        .underrun_sat(),
+        .level_min(),
+        .bypass(1'b1),
+        .level_max()
+    );
 
     initial begin
         // Reset: ready low even with rd_valid high and full FIFO.
@@ -144,6 +164,14 @@ module tb_fifo_read_ctrl;
             $display("ERROR level_min got %0d expected 3", level_min); errors=errors+1;
         end
 
+        // ---- BYPASS=1 variant: prefill sticky-high, no gating ------------
+        // (dut_bypass shares clk/reset_n/rd_level/rd_valid with dut)
+        if (bypass_ready !== 1'b1) begin
+            $display("ERROR bypass: ready not high at end of flow");
+            errors = errors + 1;
+        end else
+            $display("ok    bypass=1: ready sticky-high (prefill bypassed)");
+
         if (errors == 0)
             $display("RESULT: PASS fifo_read_ctrl (level-prefill/underrun/telemetry)");
         else begin
@@ -152,5 +180,6 @@ module tb_fifo_read_ctrl;
         end
         $finish;
     end
+
+
 endmodule
-`default_nettype wire

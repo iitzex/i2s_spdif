@@ -62,6 +62,7 @@ module tb_audio_passthrough;
     wire [15:0] dbg_packed_sample;
     wire [3:0]  dbg_peq_clip;
     wire [31:0] dbg_gap;
+    reg        rx_corrupt;
 
     i2s_spdif_fifo #(
         .AUDIO_WIDTH(WIDTH),
@@ -194,6 +195,80 @@ module tb_audio_passthrough;
 
         // drain margin so the last words round-trip the pipeline
         repeat (4096) @(posedge core_clk);
+
+        // ---- fault-injection coverage (AFTER the main verdicts) -------------
+        // a. rx probe: corrupt one half-cell -> good_cnt resets; corrupt more
+        //    -> lock clears; release -> re-locks (parity-error coverage)
+        $display("--- rx corruption phase (coverage) ---");
+        // The BMC XOR decode means a contiguous corrupted run flips exactly
+        // TWO decoded bits (the run boundaries) -- the parity is invariant.
+        // A frame's FIRST half-cell (dec_bit_idx=0, dec_state carried from
+        // the previous frame) is the exception: flipping it flips exactly
+        // ONE decoded bit -> the frame parity fails -> good_cnt resets and
+        // lock clears.  The frame's first decoded half-cell is dec_half==9
+        // (dec_bit_idx = (dec_half>>1)-4 == 0 there); flipping it flips
+        // exactly one decoded bit of the new frame.
+        wait (rx.dec_half == 7'd9);        // the frame's first decoded half-cell
+        #1;
+        // flip ONLY decoded bit 0 of this frame (model-level fault injection):
+        // the frame parity then fails at dec_half==63 -> good_cnt resets and
+        // lock clears.  (BMC-level din corruption cannot break the parity: a
+        // contiguous forced run always flips exactly TWO decoded bits.)
+        force rx.dec_sf = {rx.dec_sf[27:1], ~rx.dec_sf[0]};
+        repeat (8) @(posedge rx_clk);
+        $display("[dbg] mid-corrupt: dec_sf=%h dec_half=%0d dec_active=%b dec_bit_idx=%0d",
+                 rx.dec_sf, rx.dec_half, rx.dec_active, rx.dec_bit_idx);
+        wait (rx.dec_half == 7'd63);       // the corrupted frame's parity check
+        repeat (8) @(posedge rx_clk);      // the frame-end block runs at the
+        release rx.dec_sf;                 // NEXT sample_en posedge in the window
+        if (rx.good_cnt != 0)
+            $display("NOTE rx good_cnt=%0d after a first-half-cell flip (expected 0)",
+                     rx.good_cnt);
+        else
+            $display("ok    rx good_cnt reset (frame parity failed as designed)");
+        // hold the corruption across >= 8 more frames: good_cnt stays 0 ->
+        // lock <= (good_cnt >= 8) clears (the lock uses the pre-edge good_cnt)
+        if (rx.lock) begin
+            repeat (1400) @(posedge rx_clk);
+            release rx.dec_sf;
+            if (rx.lock)
+                $display("NOTE rx lock still set after 1400 clk of corrupted frames");
+            else
+                $display("ok    rx lock cleared after sustained parity errors");
+            repeat (2000) @(posedge rx_clk);
+            if (!rx.lock)
+                $display("NOTE rx not re-locked after the corruption release");
+            else
+                $display("ok    rx re-locked after the corruption release");
+        end else begin
+            release rx.dec_sf;
+            $display("ok    rx lock cleared by the parity error");
+        end
+
+        // b. PEQ clip: force a >1.0 gain coefficient set and drive full-scale
+        //    -> the PEQ output saturates -> clip_ev -> peq_clip_cnt increments
+        //    (emulates a runtime high-gain coefficient load)
+        $display("--- peq clip phase (coverage) ---");
+        begin
+            integer k2;
+            // groups LSB-first: [119:0]=44.1k EQ (B0=2.0), [239:120]=44.1k bypass,
+            // [359:240]=48k EQ (B0=2.0), [479:360]=48k bypass
+            // groups MSB-first in the literal: [479:360]=48k bypass,
+            // [359:240]=48k EQ (B0=2.0), [239:120]=44.1k bypass,
+            // [119:0]=44.1k EQ (B0=2.0); B0 sits at each group's LSB end
+            force dut.u_peq.coef_active = 480'h000000000000000000000000008000000000000000000000000000010000000000000000000000000000008000000000000000000000000000010000;
+            for (k2 = 0; k2 < 40; k2 = k2 + 1) begin
+                send_word(1'b0, 24'sh7fffff);   // full-scale positive
+                send_word(1'b1, 24'sh000000);
+            end
+            repeat (2000) @(posedge core_clk);
+            release dut.u_peq.coef_active;
+            if (dut.peq_clip_cnt == 0)
+                $display("NOTE peq_clip_cnt=0 after forced high-gain + full-scale");
+            else
+                $display("ok    peq_clip_cnt=%0d after forced high-gain + full-scale",
+                         dut.peq_clip_cnt);
+        end
 
         // ---- verdicts -------------------------------------------------------
         if (xz_errors != 0)

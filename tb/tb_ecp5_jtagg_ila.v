@@ -218,6 +218,65 @@ module tb_ecp5_jtagg_ila;
         dr_read32(v32);
         expect32(v32, 32'hCAFE_0000, "ER1 read of out-of-range clamps to ch0");
 
+        // ---- mid-stream channel switch: stream_on must clear ------------
+        // (an er1_capture on a NON-data channel while stream_on=1)
+        repeat (8) @(posedge clk);            // rearm sync
+        for (i = 300; i < 304; i = i + 1) push(i[31:0]);
+        @(negedge clk); trigger = 1'b1;
+        @(negedge clk); trigger = 1'b0;
+        for (i = 304; i < 308; i = i + 1) push(i[31:0]);
+        repeat (2) @(posedge clk);
+        if (!ila_frozen) begin
+            errors = errors + 1;
+            $display("FAIL midstream: ILA not frozen");
+        end
+        select_ch(8'd3);                       // ILA_DATA
+        dr_read32(v32);                        // one word: the stream is live
+        if (dut.stream_on !== 1'b1) begin
+            $display("FAIL midstream: stream_on not set after the first data word");
+            errors = errors + 1;
+        end
+        select_ch(8'd2);                       // a capture on ANOTHER channel
+        dr_read32(v32);                        // -> er1_capture with stream_on=1
+        if (dut.stream_on !== 1'b0) begin
+            $display("FAIL midstream: stream_on not cleared by the status capture");
+            errors = errors + 1;
+        end else
+            $display("pass midstream: stream_on cleared by a status capture");
+        // ---- mid-stream channel switch: stream_on must clear ------------
+        // (an er1_capture on a NON-data channel while stream_on=1)
+        // NOTE: the trigger-source tests above left src=3 (full) selected and
+        // the wrapper pre_fill saturated -> the ILA is in a continuous
+        // capture loop; switch back to src=0 (external) + arm first.
+        ir_load(IR_ER2);
+        dr_write8(8'h80 | 8'h78);              // 111_1_000: arm, src=0
+        ir_load(IR_ER1);
+        repeat (8) @(posedge clk);             // ctl sync
+        for (i = 600; i < 604; i = i + 1) push(i[31:0]);
+        @(negedge clk); trigger = 1'b1;
+        @(negedge clk); trigger = 1'b0;
+        for (i = 604; i < 608; i = i + 1) push(i[31:0]);
+        repeat (2) @(posedge clk);
+        if (!ila_frozen) begin
+            errors = errors + 1;
+            $display("FAIL midstream: ILA not frozen");
+        end
+        select_ch(8'd3);                       // ILA_DATA
+        dr_read32(v32);                        // one word: the stream is live
+        if (dut.stream_on !== 1'b1) begin
+            $display("FAIL midstream: stream_on not set after the first data word");
+            errors = errors + 1;
+        end
+        select_ch(8'd2);                       // a capture on ANOTHER channel
+        dr_read32(v32);                        // -> er1_capture with stream_on=1
+        if (dut.stream_on !== 1'b0) begin
+            $display("FAIL midstream: stream_on not cleared by the status capture");
+            errors = errors + 1;
+        end else
+            $display("pass midstream: stream_on cleared by a status capture");
+        // (a fresh-capture readback after the abort is covered by the
+        // trigger-source tests above; the stream_on clear is the target here)
+
         if (errors == 0) $display("RESULT: PASS ecp5_jtagg_ila");
         else begin
             $display("RESULT: FAIL ecp5_jtagg_ila (%d)", errors);

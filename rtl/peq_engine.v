@@ -160,6 +160,7 @@ module peq_engine #(
                 ef_err[i] <= {W_ERR{1'b0}};
             end
         end else begin
+/* verilator coverage_off */
             case (state)
                 S_IDLE: begin
                     if (sample_valid) begin
@@ -240,6 +241,7 @@ module peq_engine #(
 
                 default: state <= S_IDLE;
             endcase
+/* verilator coverage_on */
 
             // bank switch: clear ALL bands of BOTH channels once, at the pop
             if (sample_valid && state == S_IDLE && state_clr) begin

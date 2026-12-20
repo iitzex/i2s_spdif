@@ -199,10 +199,13 @@ module spdif_tx #(
             end
         end else if (!tx_active) begin
             spdif_out <= 1'b0;
-        end else if (half_cnt == 6'd0) begin
-            // Subframe boundary with no next sample; hold.
-            half_cnt <= half_cnt;
         end else begin
+            // NOTE: a "hold" branch at half_cnt==0 with no next sample is
+            // intentionally absent -- it is unreachable: with tx_active,
+            // tx_valid=1 makes start_tx win at half_cnt==0 (elastic repeat
+            // of the last sample); with !tx_active the branch above already
+            // drives the line quiet.  (A previous hold branch here was dead
+            // code -- found by line coverage.)
             spdif_out <= half_out;
             line_state <= half_out;
 
