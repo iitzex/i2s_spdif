@@ -33,10 +33,10 @@ source-of-truth 是 `/Users/qn/Code/ecp5/ecp5-JTAGG`（remote `git@github.com:ii
 - 反向亦然：改了 `../ecp5-JTAGG`，要把上游檔案複製回 `i2s_spdif`，再跑
   `make check-vendor` 確認一致；如果 sibling checkout 不在，就先
   `git clone git@github.com:iitzex/ecp5-JTAGG.git ../ecp5-JTAGG`。
-- 已知的 app-specific override 清單維護在 Makefile 的 `VENDOR_LOCAL`
-  （目前只有 `rtl/ecp5_jtagg_ila.v`：PEQ loader 必須實例化在 ILA wrapper
-  內、緊鄰 JTAGG）。新 override 必須加進 `VENDOR_LOCAL` 並在註解寫原因；
-  清單外的任何 DIFF 都是 drift，`check-vendor` 會失敗。
+- app-specific override：目前**沒有**（`VENDOR_LOCAL` 為空；PEQ loader 已
+  移到 top level，消費上游 ILA export 的 `er2_wr_toggle_o`/`er2_wdata_o`）。
+  未來若有 override 必須加進 `VENDOR_LOCAL` 並在註解寫原因；清單外的任何
+  DIFF 都是 drift，`check-vendor` 會失敗。
 
 ## Place & Route 優化守則
 
