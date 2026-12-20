@@ -165,7 +165,10 @@ module tb_bit_width;
             if (!have_chk || dut.sample_peq_out !== last_out_checked) begin
                 last_out_checked = dut.sample_peq_out;
                 have_chk = 1'b1;
-                expected16 = (last_out_checked + 24'sd128) >>> 8;
+                // the volume gain (240/256) is applied in the 24-bit domain
+                // BEFORE the truncation: expected = round(round(v*240/256)/256)
+                expected16 = (((last_out_checked * 32'sd240 + 32'sd128) >>> 8)
+                             + 32'sd128) >>> 8;
                 if ($signed(dut.sample_tx16) < (expected16 - 1) ||
                     $signed(dut.sample_tx16) > (expected16 + 1))
                     tx_errors = tx_errors + 1;

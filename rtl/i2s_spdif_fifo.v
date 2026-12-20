@@ -383,7 +383,24 @@ module i2s_spdif_fifo #(
         ? $signed({16'b0, dith_u}) - 25'sd255  // [-255, +255] (24-bit LSB units)
         : 25'sd0;
 
-    wire signed [24:0] peq_round = $signed({sample_peq_out[23], sample_peq_out})
+    // ---- volume gain in the 24-bit domain (Fix A, 2026-12-20) -------------
+    // The gain is applied BEFORE the 24->16 truncation so the S/PDIF boundary
+    // is the SINGLE dithered quantizer.  The previous order (truncate to 16,
+    // then scale by VOLUME_GAIN_Q8 in spdif_tx's g16 stage) had an UNDITHERED
+    // second quantizer: the gain product's truncation error was correlated
+    // with the signal (harmonics) instead of noise -- measurable at low
+    // levels.  The gain product is kept at 32-bit precision here; the only
+    // quantizers are (a) this 24-bit rounding (~-144 dBFS, negligible) and
+    // (b) the dithered 24->16 truncation below.
+    wire signed [47:0] peq_gain_shift =
+        ($signed(sample_peq_out) * VOLUME_GAIN_Q8 + 48'sd128) >>> 8;
+    // saturate to 24-bit (only reachable with VOLUME_GAIN_Q8 > 256)
+    wire signed [23:0] peq_gained =
+        (peq_gain_shift > 48'sd8388607)  ? 24'sd8388607 :
+        (peq_gain_shift < -48'sd8388608) ? -24'sd8388608 :
+                                           peq_gain_shift[23:0];
+
+    wire signed [24:0] peq_round = $signed({peq_gained[23], peq_gained})
                                  + 25'sd128 + dith;
     /* verilator lint_off UNUSEDSIGNAL */
     wire signed [24:0] peq_shift_wide = peq_round >>> 8;
@@ -395,7 +412,7 @@ module i2s_spdif_fifo #(
                                     peq_shift[15:0];
 
     spdif_tx #(
-        .VOLUME_GAIN_Q8(VOLUME_GAIN_Q8),
+        .VOLUME_GAIN_Q8(256),
         .CHANNEL_FROM_SAMPLE(1)
     ) u_tx (
         .clk(core_clk),

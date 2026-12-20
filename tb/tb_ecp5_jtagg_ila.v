@@ -207,6 +207,27 @@ module tb_ecp5_jtagg_ila;
         dr_read32(v32);
         expect32(v32[2:0], 3'd0, "src unchanged by channel select");
 
+        // (e) src=2 "immediate": the trigger level is constant, so the ILA
+        //     captures as soon as the control write arms it (PRE_MIN=4).
+        ir_load(IR_ER2);
+        dr_write8(8'h80 | 8'h7A);               // 111_1_010: arm, src=2
+        ir_load(IR_ER1);
+        repeat (4) @(posedge clk);              // ctl_src/ctl_arm sync to clk
+        for (i = 600; i < 608; i = i + 1) push(i[31:0]);
+        repeat (2) @(posedge clk);
+        if (!ila_frozen) begin
+            errors = errors + 1;
+            $display("FAIL src=immediate: ILA not frozen");
+        end
+        select_ch(8'd2);
+        dr_read32(v32);
+        expect32(v32, {8'hA6, 1'b1, 1'b1, 6'd0, 16'd8},
+                 "src=immediate capture_len=8");
+        select_ch(8'd4);
+        dr_read32(v32);
+        expect32(v32, {8'hA7, 16'd4, 5'b00000, 3'd2},
+                 "STATUS2 src readback=2");
+
         // (e) out-of-range channel select (beyond CHANNELS+2): the ER2
         // readback holds the raw register, the ER1 read clamps to ch0.
         ir_load(IR_ER2);
