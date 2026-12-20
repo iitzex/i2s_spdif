@@ -200,6 +200,10 @@ module tb_audio_passthrough;
         // a. rx probe: corrupt one half-cell -> good_cnt resets; corrupt more
         //    -> lock clears; release -> re-locks (parity-error coverage)
         $display("--- rx corruption phase (coverage) ---");
+        // b. parity error: flip ONLY decoded bit 0 of a frame (model-level
+        //    fault injection) -- the frame parity then fails at dec_half==63
+        //    -> good_cnt resets.  (BMC-level din corruption cannot break the
+        //    parity: a contiguous forced run flips exactly TWO decoded bits.)
         // The BMC XOR decode means a contiguous corrupted run flips exactly
         // TWO decoded bits (the run boundaries) -- the parity is invariant.
         // A frame's FIRST half-cell (dec_bit_idx=0, dec_state carried from

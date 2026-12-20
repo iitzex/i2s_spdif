@@ -76,8 +76,28 @@ module tb_fifo_read_ctrl;
         end
     endtask
 
-    // ---- BYPASS=1 variant: prefill is sticky-high, no gating ---------------
+    // ---- BYPASS=1 variants: prefill sticky-high, no gating ---------------
+    // (the g_sticky_prefill and g_rebuffer_prefill generate branches each
+    // need their own bypass=1 instance)
     wire bypass_ready;
+    wire bypass_sticky_ready;
+    fifo_read_ctrl #(
+        .ADDR_W(10),
+        .PREFILL_WORDS(8),
+        .UNDERFILL_WORDS(0)
+    ) dut_sticky_bypass (
+        .clk(clk),
+        .reset_n(reset_n),
+        .rd_valid(rd_valid),
+        .tx_underrun(),
+        .rd_level(rd_level),
+        .ready(bypass_sticky_ready),
+        .underrun_sat(),
+        .level_min(),
+        .bypass(1'b1),
+        .level_max()
+    );
+
     fifo_read_ctrl #(
         .ADDR_W(10),
         .PREFILL_WORDS(8),
@@ -171,6 +191,11 @@ module tb_fifo_read_ctrl;
             errors = errors + 1;
         end else
             $display("ok    bypass=1: ready sticky-high (prefill bypassed)");
+        if (bypass_sticky_ready !== 1'b1) begin
+            $display("ERROR bypass sticky (UNDERFILL=0): ready not high");
+            errors = errors + 1;
+        end else
+            $display("ok    bypass=1 (UNDERFILL=0): ready sticky-high");
 
         if (errors == 0)
             $display("RESULT: PASS fifo_read_ctrl (level-prefill/underrun/telemetry)");
