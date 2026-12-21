@@ -19,8 +19,11 @@ FPGA-side channel register. Select the channel after construction / reset.
 
 import time
 
-import usb.core
-import usb.util
+try:
+    import usb.core
+    import usb.util
+except ImportError:  # pyusb is only needed to talk to hardware;
+    usb = None       # host selfchecks import this module in CI
 
 VID, PID = 0x1209, 0xC0CA
 EP_OUT, EP_IN = 0x01, 0x82
@@ -50,6 +53,8 @@ class DirtyJTAGError(RuntimeError):
 
 
 def find_device():
+    if usb is None:
+        raise DirtyJTAGError("pyusb not installed (pip3 install pyusb)")
     dev = usb.core.find(idVendor=VID, idProduct=PID)
     if dev is None:
         raise DirtyJTAGError("DirtyJTAG (1209:c0ca) not found")
