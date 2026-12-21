@@ -70,8 +70,17 @@ module spdif_tx #(
 
     // Channel of the word being sent on this subframe.  CHANNEL_FROM_SAMPLE=1
     // takes it from the sample itself; otherwise the free-running counter.
-    wire tx_ch = sample_valid ? sample_ch : last_ch;
+    // Underrun repeat must use the *other* channel than the last started
+    // subframe, else preambles repeat (Y,Y,Y...), the C-bit stalls on one
+    // channel's positions, and receivers can lose block alignment.
+    // last_ch updates at every start_tx, so ~last_ch alternates across
+    // consecutive underrun subframes.  (tb_spdif_tx_underrun guards this.)
+    wire tx_ch = sample_valid ? sample_ch : ~last_ch;
     wire cur_ch = (CHANNEL_FROM_SAMPLE != 0) ? tx_ch : channel;
+    reg sf_ch;   // channel latched at start_tx, stable for ILA flags
+    always @(posedge clk)
+        if (!reset_n) sf_ch <= 1'b0;
+        else if (start_tx) sf_ch <= cur_ch;
 
     // ---- payload packing (16-bit gain / 24-bit AUX) ------------------------
     wire [19:0] audio20;   // subframe bits 23..4
@@ -227,11 +236,13 @@ module spdif_tx #(
     // sf_data_tx is packed at half_cnt==1 and stable at half_cnt==2, so the
     // ILA samples every packed subframe there. sf_data_tx is full 28-bit:
     //   [27] parity, [26] C, [25] V=0, [24] U=0, [23:4] audio20, [3:0] aux.
-    // Flag nibble: {underrun, cur_ch, sample_valid, 1'b0}. Trigger is
-    // underrun. This replaces the old FF datapath_ila (DEPTH=4, readout
+    // Flag nibble: {underrun, sf_ch, sample_valid, 1'b0}. sf_ch is the
+    // channel latched at start_tx: by half_cnt==2 the live cur_ch may
+    // already reflect the next sample's channel. Trigger is underrun.
+    // This replaces the old FF datapath_ila (DEPTH=4, readout
     // unconnected) with the BRAM ILA in ecp5-JTAGG.
     assign ila_sample_valid = (half_cnt == 6'd2);
-    assign ila_sample_data  = {underrun, cur_ch, sample_valid, 1'b0, sf_data_tx};
+    assign ila_sample_data  = {underrun, sf_ch, sample_valid, 1'b0, sf_data_tx};
     assign ila_trigger      = underrun;
 
 endmodule

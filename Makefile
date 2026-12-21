@@ -76,8 +76,20 @@ $(BUILD)/$(I2S_RX_BIN): $(I2S_RX_TB) rtl/i2s_rx.v | $(BUILD)
 # ---- Board-path simulation -------------------------------------------------
 # sim_path (fifo_read_ctrl/input_mon unit TBs) and sim_debug are IN the suite:
 # both caught real regressions that the rest of the suite missed.
-sim: sim_i2s_rx sim_board sim_passthrough sim_path sim_debug sim_cdc sim_crosscheck sim_activity sim_jtag
-	@echo "ALL SIMS PASS (board path, I2S capture, passthrough contract, read ctrl, debug packing, CDC, encoder crosscheck)"
+sim: sim_i2s_rx sim_board sim_passthrough sim_path sim_debug sim_cdc sim_crosscheck sim_activity sim_jtag sim_tx_underrun
+	@echo "ALL SIMS PASS (board path, I2S capture, passthrough contract, read ctrl, debug packing, CDC, encoder crosscheck, underrun repeat)"
+
+# ---- spdif_tx underrun-repeat regression -----------------------------------
+# Elastic repeat must alternate channels (no Y,Y,Y preamble repeat, C-bit
+# keeps advancing) and the ILA channel flag must be the latched channel.
+UNDERRUN_TB  = tb/tb_spdif_tx_underrun.v
+UNDERRUN_BIN = tb_spdif_tx_underrun
+
+sim_tx_underrun: $(BUILD)/$(UNDERRUN_BIN)
+	$(VVP) $(BUILD)/$(UNDERRUN_BIN)
+
+$(BUILD)/$(UNDERRUN_BIN): $(UNDERRUN_TB) rtl/spdif_tx.v | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $(UNDERRUN_TB) rtl/spdif_tx.v
 
 # ---- End-to-end audio passthrough contract ---------------------------------
 # Guards the "valid but silent S/PDIF" bug class: x/z sentinels on the

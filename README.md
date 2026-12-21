@@ -4,7 +4,7 @@ Open-source ECP5 FPGA audio pipeline for Colorlight i5: I2S capture, async
 FIFO, per-channel parametric EQ, and IEC 60958 consumer S/PDIF output, with
 self-checking simulations and JTAG diagnostics.
 
-[![CI](https://github.com/iitzex/i2s-spdif/actions/workflows/ci.yml/badge.svg)](https://github.com/iitzex/i2s-spdif/actions/workflows/ci.yml)
+[![CI](https://github.com/iitzex/i2s_spdif/actions/workflows/ci.yml/badge.svg)](https://github.com/iitzex/i2s_spdif/actions/workflows/ci.yml)
 
 **License:** [MIT](LICENSE)
 
