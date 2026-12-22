@@ -61,7 +61,7 @@ module tb_i2s_spdif_fifo;
         .FIFO_PREFILL_WORDS(FIFO_PREFILL_WORDS),
         .FIFO_UNDERFILL_WORDS(FIFO_UNDERFILL_WORDS)
     ) dut (
-        .core_clk(core_clk),
+        .core_clk(core_clk), .coef_active({4{120'h008000}}), .coef_clr(1'b0), 
         .core_reset_n(reset_n),
         .clk25(clk25),
         .bclk(bclk),

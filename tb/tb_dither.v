@@ -37,7 +37,7 @@ module tb_dither;
     wire [31:0] ila_sd_d, ila_sd_n;
 
     i2s_spdif_fifo #(.TPDF_DITHER(1), .VOLUME_GAIN_Q8(256)) dut_d (
-        .core_clk(core_clk), .core_reset_n(reset_n), .clk25(clk25),
+        .core_clk(core_clk), .coef_active({4{120'h008000}}), .coef_clr(1'b0),  .core_reset_n(reset_n), .clk25(clk25),
         .bclk(bclk), .lrck(lrck), .i2s_data(i2s_data),
         .fifo_bypass(1'b0), .peq_bypass(1'b0),
         .spdif_out(spdif_d),
@@ -55,7 +55,7 @@ module tb_dither;
     );
 
     i2s_spdif_fifo #(.TPDF_DITHER(0), .VOLUME_GAIN_Q8(256)) dut_n (
-        .core_clk(core_clk), .core_reset_n(reset_n), .clk25(clk25),
+        .core_clk(core_clk), .coef_active({4{120'h008000}}), .coef_clr(1'b0),  .core_reset_n(reset_n), .clk25(clk25),
         .bclk(bclk), .lrck(lrck), .i2s_data(i2s_data),
         .fifo_bypass(1'b0), .peq_bypass(1'b0),
         .spdif_out(spdif_n),

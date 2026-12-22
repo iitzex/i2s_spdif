@@ -72,7 +72,7 @@ module peq_stereo #(
     // Coefficient bank select (from fs_detect): 0 = 44.1 kHz set, 1 = 48 kHz
     // set.  On a bank change ALL band state is cleared once (stale state
     // would ring at the old poles for thousands of samples).
-    input  wire               bank = 1'b0,
+    input  wire               bank,
     input  wire signed [23:0] sample_in,
     output wire signed [23:0] sample_out,
     output wire               sample_ch_out, // channel of the word on sample_out
@@ -84,8 +84,8 @@ module peq_stereo #(
     output wire [479:0]       coef_defaults,
     // port default = the compiled image (JTAG-less instantiations/tests run
     // the compiled EQ)
-    input  wire [479:0]       coef_active = COEF_COMPILED,
-    input  wire               coef_clr = 1'b0
+    input  wire [479:0]       coef_active,
+    input  wire               coef_clr
 );
 
     // One-sample state clear when the bank changes.

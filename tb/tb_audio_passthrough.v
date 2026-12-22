@@ -72,6 +72,7 @@ module tb_audio_passthrough;
         .FIFO_PREFILL_WORDS(PREFILL),
         .FIFO_UNDERFILL_WORDS(0)
     ) dut (
+        .coef_active({4{120'h008000}}), .coef_clr(1'b0),
         .core_clk(core_clk),
         .core_reset_n(reset_n),
         .clk25(clk25),

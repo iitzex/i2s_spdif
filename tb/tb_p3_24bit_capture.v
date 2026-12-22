@@ -11,7 +11,7 @@ module tb_p3_24bit_capture;
     reg core_clk=0, bclk=0, lrck=1, i2s_data=0, reset_n=0, clk25=0; wire spdif_out;
     always #8 core_clk=~core_clk; always #16 bclk=~bclk; always #20 clk25=~clk25;
     i2s_spdif_fifo #(.AUDIO_WIDTH(W),.I2S_DELAY(1),.FIFO_ADDR_W(10),.VOLUME_GAIN_Q8(224)) dut(
-        .core_clk(core_clk),.core_reset_n(reset_n),.clk25(clk25),.bclk(bclk),.lrck(lrck),.i2s_data(i2s_data),
+        .core_clk(core_clk), .coef_active({4{120'h008000}}), .coef_clr(1'b0), .core_reset_n(reset_n),.clk25(clk25),.bclk(bclk),.lrck(lrck),.i2s_data(i2s_data),
         .spdif_out(spdif_out),.fifo_full(),.fifo_empty(),.fifo_rd_valid(),
         .dbg_bclk(),.dbg_core(),.dbg_packed_sample(),.dbg_peq_clip(),
         .dbg_fifo_level(),.dbg_fifo_min(),.dbg_fifo_max());

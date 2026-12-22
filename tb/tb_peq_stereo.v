@@ -55,7 +55,7 @@ module tb_peq_stereo;
     wire [479:0] dut_defs;
     peq_stereo dut (
         .coef_defaults(dut_defs),
-        .coef_active(dut_defs),
+        .coef_active(dut_defs), .coef_clr(1'b0), .bank(1'b0),
         .clk(clk),
         .reset_n(reset_n),
         .sample_valid(sample_valid),
@@ -77,7 +77,7 @@ module tb_peq_stereo;
         .A1(24'shFF09F1), .A2(24'sh007893)
     ) dut_nominal (
         .coef_defaults(nom_defs),
-        .coef_active(nom_defs),
+        .coef_active(nom_defs), .coef_clr(1'b0), .bank(1'b0),
         .clk(clk),
         .reset_n(reset_n),
         .sample_valid(sample_valid),

@@ -57,7 +57,7 @@ module replay_tb;
         .FIFO_ADDR_W(10),
         .VOLUME_GAIN_Q8(224)
     ) dut (
-        .core_clk(core_clk),
+        .core_clk(core_clk), .coef_active({4{120'h008000}}), .coef_clr(1'b0), 
         .core_reset_n(reset_n),
         .clk25(clk25),
         .bclk(bclk),

@@ -55,7 +55,7 @@ module tb_bit_width;
         .FIFO_UNDERFILL_WORDS(0),
         .PEQ_BYPASS(1)
     ) dut (
-        .core_clk(core_clk),
+        .core_clk(core_clk), .coef_active({4{120'h008000}}), .coef_clr(1'b0), 
         .core_reset_n(reset_n),
         .clk25(clk25),
         .bclk(bclk),

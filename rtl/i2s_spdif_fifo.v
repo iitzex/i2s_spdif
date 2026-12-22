@@ -68,8 +68,10 @@ module i2s_spdif_fifo #(
     output wire [479:0]       coef_defaults,
     // default = all bands transparent bypass (b0=1.0): JTAG-less
     // instantiations (tests) run unfiltered
-    input  wire [479:0]       coef_active = {4{120'h008000}},
-    input  wire               coef_clr = 1'b0,
+    // (no SV port defaults: .v must parse as Verilog-2005 for verilator;
+    //  instantiations tie coef_active={4{120'h008000}}, coef_clr=1'b0 for bypass)
+    input  wire [479:0]       coef_active,
+    input  wire               coef_clr,
     output wire led_n
 );
 
